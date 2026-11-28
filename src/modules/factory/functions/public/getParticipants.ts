@@ -39,7 +39,8 @@ export async function getParticipants(
   const tournamentRecord = findResult.tournamentRecord;
 
   const pubStatus = queryGovernor.getTournamentPublishStatus({ tournamentRecord });
-  if (!pubStatus?.participants?.published) return { error: 'Participants not published' };
+  if (!pubStatus || !('participants' in pubStatus) || !pubStatus.participants?.published)
+    return { error: 'Participants not published' };
 
   // One resolver for every public route — see participantPrivacyPolicy.ts. This
   // route's inline version was the ONLY one honouring the provider and an attached
