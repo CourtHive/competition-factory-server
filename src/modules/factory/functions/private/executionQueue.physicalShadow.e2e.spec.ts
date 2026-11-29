@@ -128,7 +128,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       .flatMap((e) => e.drawDefinitions)
       .find((d) => d.drawId === drawId)
       .structures[0].matchUps.find((m) => m.roundNumber === 1).matchUpId;
-    tournamentEngine.outcomePipeline('v2');
     tournamentEngine.setClock('2026-11-23T12:00:00Z');
     await prepare();
     expect(await execute(command())).toMatchObject({ success: true, durableReceipt: true });
@@ -163,7 +162,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => {
     tournamentEngine.setClock();
-    tournamentEngine.outcomePipeline('v1');
     vi.unstubAllEnvs();
     await pool?.end();
     if (peer) {

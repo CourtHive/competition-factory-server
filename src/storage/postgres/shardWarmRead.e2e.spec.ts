@@ -185,7 +185,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
         request: {
           footprint: tools.getMutationFootprint({
             methods: [{ method: 'setMatchUpStatus', params: { drawId: 'b' } }],
-            outcomePipeline: 'v2',
           }),
         },
         includesSiblings: false,
@@ -346,7 +345,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       const scoring = {
         footprint: tools.getMutationFootprint({
           methods: [{ method: 'setMatchUpStatus', params: { drawId: 'b' } }],
-          outcomePipeline: 'v2',
         }),
       };
       const result = await observed(pool, read, scoring);

@@ -23,7 +23,6 @@ const drawPlan = (drawIds: string[]) =>
 const scorePlan = (drawId: string) =>
   tools.getMutationFootprint({
     methods: [{ method: 'setMatchUpStatus', params: { drawId } }],
-    outcomePipeline: 'v2',
   });
 const actionPlan = (eventId: string, drawId: string) =>
   tools.getQueryFootprint({

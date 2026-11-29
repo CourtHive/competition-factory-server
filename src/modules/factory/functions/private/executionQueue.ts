@@ -175,7 +175,6 @@ export async function executionQueue(
                 methods,
                 tournamentIds,
                 tournamentRecords: result.tournamentRecords,
-                outcomePipeline: (mutationEngine as any).getOutcomePipeline?.(),
               });
             // ROLLBACK OFF, whatever the caller sent. A refused queue is never saved, and its records are discarded with
             // this request, so the stored record already is the rollback; an in-memory snapshot would only copy every

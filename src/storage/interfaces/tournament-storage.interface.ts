@@ -17,7 +17,7 @@ export interface TournamentMetadata {
   serverUpdatedAt: string;
 }
 
-type Footprint = ReturnType<typeof tools.getMutationFootprint>;
+type Footprint = Parameters<typeof tools.reduceRecordToFootprint>[0]['footprint'];
 export interface PhysicalFootprintRequest {
   tournamentId: string;
   footprint: Footprint;
