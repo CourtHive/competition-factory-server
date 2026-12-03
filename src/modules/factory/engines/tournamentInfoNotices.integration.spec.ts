@@ -75,12 +75,17 @@ describe('tournament information notices, against the real factory', () => {
   it('the published flag the read model would write follows the publish', () => {
     seedDrawlessTournament();
     const record = () => defined(tournamentEngine.getTournament().tournamentRecord, 'tournamentRecord');
+    const published = () => {
+      const publishState = defined(tournamentEngine.getPublishState().publishState, 'publishState');
+      if (!('tournament' in publishState)) throw new Error('expected the tournament publish state');
+      return publishState.tournament?.status?.published;
+    };
 
     // control: a tournament with no draws and nothing published is not published
-    expect(tournamentEngine.getPublishState().publishState.tournament.status.published).toEqual(false);
+    expect(published()).toEqual(false);
 
     tournamentEngine.publishTournamentInfo();
-    expect(tournamentEngine.getPublishState().publishState.tournament.status.published).toEqual(true);
+    expect(published()).toEqual(true);
     expect(record().timeItems?.length).toBeGreaterThan(0);
   });
 });
