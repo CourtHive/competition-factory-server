@@ -1,4 +1,4 @@
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { resolveTieFormat } from '@courthive/competition-catalogue';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

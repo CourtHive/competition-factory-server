@@ -11,7 +11,7 @@
  * and its PROVIDER_ADMIN reviews. So the owner is `governingBodyId`, and activation from the console is the reviewer's.
  */
 import { BadRequestException, type Logger } from '@nestjs/common';
-import * as factory from 'tods-competition-factory';
+import * as factory from 'competition-factory';
 
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { UserContext } from '../auth/decorators/user-context.decorator';

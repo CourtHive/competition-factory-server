@@ -1,4 +1,4 @@
-import { tournamentEngineAsync } from 'tods-competition-factory';
+import { tournamentEngineAsync } from 'competition-factory';
 
 import { ProjectionDelta } from 'src/storage/interfaces/projection-outbox-storage.interface';
 import { SNAPSHOT_OWNED_TABLES, TABLE_TOURNAMENTS } from './projectionConstants';

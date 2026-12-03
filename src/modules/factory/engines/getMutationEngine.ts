@@ -1,4 +1,4 @@
-import { auditConstants, governors, asyncEngine, globalState, topicConstants } from 'tods-competition-factory';
+import { auditConstants, governors, asyncEngine, globalState, topicConstants } from 'competition-factory';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
 import { drawIdsFromNotice } from '../helpers/executionQueueIntegrity';
 import { getRequestContext } from './requestContext';
@@ -31,7 +31,7 @@ import {
 
 // constants and types
 import { CANONICAL_PERSON } from 'src/common/constants/canonicalPerson';
-import type { FactoryEngineTyped } from 'tods-competition-factory';
+import type { FactoryEngineTyped } from 'competition-factory';
 import type { FactoryRequestContext } from './requestContext';
 
 const traverse = true;

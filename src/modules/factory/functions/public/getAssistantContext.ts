@@ -1,4 +1,4 @@
-import { queryGovernor, Tournament } from 'tods-competition-factory';
+import { queryGovernor, Tournament } from 'competition-factory';
 
 import type { ITournamentStorage } from 'src/storage/interfaces';
 import { SUCCESS } from 'src/common/constants/app';

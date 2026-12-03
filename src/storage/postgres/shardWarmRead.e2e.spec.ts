@@ -3,7 +3,7 @@ import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { measureShardCache } from './shardCacheObservation';
 import { commandTransaction } from './commandTransaction';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 import { recordRevision } from './recordRevision';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';

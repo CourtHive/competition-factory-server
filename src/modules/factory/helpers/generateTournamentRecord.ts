@@ -2,7 +2,7 @@ import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
 import { sessionProviderId } from './actingProviderScope';
 import { SUPER_ADMIN } from 'src/common/constants/roles';
 import { BadRequestException } from '@nestjs/common';
-import { governors } from 'tods-competition-factory';
+import { governors } from 'competition-factory';
 
 // types
 import type { UserContext } from 'src/modules/account/auth/decorators/user-context.decorator';

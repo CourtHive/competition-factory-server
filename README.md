@@ -12,7 +12,7 @@
 
 The **Competition Factory Server** is the backend of the CourtHive platform, built on
 [NestJS 11](https://nestjs.com/) and the [Competition Factory](https://github.com/CourtHive/competition-factory)
-engine (`tods-competition-factory`). Every record it stores is a **CODES** record, CourtHive's canonical
+engine (`competition-factory`). Every record it stores is a **CODES** record, CourtHive's canonical
 competition data standard (a superset of the ITF's TODS), so the record the server writes is the same object
 the [TMX](https://github.com/CourtHive/TMX) desk client and the
 [public viewer](https://github.com/CourtHive/courthive-public) read.

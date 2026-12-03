@@ -32,7 +32,7 @@ HTTP Request
     → NestJS route guards (JWT auth, role checks)
       → Controller method
         → Service (business logic)
-          → Factory engine (tods-competition-factory)
+          → Factory engine (competition-factory)
           → Storage interface (read/write)
         → Response
 ```
@@ -89,7 +89,7 @@ The server uses `AsyncLocalStorage` (via `asyncGlobalState.ts`) for factory-engi
   </thead>
   <tbody>
     <tr><td><code>@nestjs/*</code></td><td>Framework, DI, WebSocket, JWT, config</td></tr>
-    <tr><td><code>tods-competition-factory</code></td><td>Tournament engine (business logic)</td></tr>
+    <tr><td><code>competition-factory</code></td><td>Tournament engine (business logic)</td></tr>
     <tr><td><code>socket.io</code></td><td>Real-time WebSocket communication</td></tr>
     <tr><td><code>pg</code></td><td>PostgreSQL client</td></tr>
     <tr><td><code>redis</code> / <code>keyv</code></td><td>Caching</td></tr>

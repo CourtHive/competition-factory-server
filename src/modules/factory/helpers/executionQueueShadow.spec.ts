@@ -2,7 +2,7 @@ import { defined } from '../../../tests/helpers/defined';
 import { loadFetchedRecords } from './loadFetchedRecords';
 import { Logger } from '@nestjs/common';
 import asyncGlobalState from '../engines/asyncGlobalState';
-import { asyncEngine, mocksEngine, tournamentEngine, type Tournament } from 'tods-competition-factory';
+import { asyncEngine, mocksEngine, tournamentEngine, type Tournament } from 'competition-factory';
 
 import {
   captureShardShadow,

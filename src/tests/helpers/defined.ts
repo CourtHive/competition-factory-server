@@ -1,7 +1,7 @@
-import { drawDefinitionConstants } from 'tods-competition-factory';
+import { drawDefinitionConstants } from 'competition-factory';
 
 // constants and types
-import type { ItemStructure, Structure } from 'tods-competition-factory';
+import type { ItemStructure, Structure } from 'competition-factory';
 
 /**
  * The value a fixture is expected to have produced. Throws, failing the test, when it is null or undefined, so a

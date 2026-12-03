@@ -1,5 +1,5 @@
 import { defined } from '../../../tests/helpers/defined';
-import { fixtures, mocksEngine, factoryConstants, readModel } from 'tods-competition-factory';
+import { fixtures, mocksEngine, factoryConstants, readModel } from 'competition-factory';
 
 import { publicParticipantPrivacyPolicy } from '../functions/public/participantPrivacyPolicy';
 import { SNAPSHOT_OWNED_TABLES, TABLE_PUBLIC_PARTICIPANTS } from './projectionConstants';

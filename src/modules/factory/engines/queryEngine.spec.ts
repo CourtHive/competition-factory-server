@@ -1,5 +1,5 @@
 import { queryTournamentRecords } from '../functions/private/queryTournamentRecords';
-import { factoryConstants, globalState } from 'tods-competition-factory';
+import { factoryConstants, globalState } from 'competition-factory';
 import asyncGlobalState from './asyncGlobalState';
 import './queryEngine';
 

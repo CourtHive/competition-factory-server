@@ -13,8 +13,8 @@ import {
 import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
-import { tournamentEngineAsync, factoryConstants } from 'tods-competition-factory';
 import { buildProjectionDeltas } from '../../projection/buildProjectionDeltas';
+import { tournamentEngineAsync, factoryConstants } from 'competition-factory';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
 import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
 import { runDurableCommand } from 'src/storage/postgres/commandReceipts';

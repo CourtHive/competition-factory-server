@@ -1,8 +1,8 @@
 import { generateTournamentRecord } from '../../../../services/fileSystem/generateTournamentRecord';
 import { removeTournamentRecords } from '../../../../services/fileSystem/removeTournamentRecords';
 import { testTournamentId } from '../../../../common/constants/test';
-import { tournamentEngine } from 'tods-competition-factory';
 import fileStorage from '../../../../services/fileSystem';
+import { tournamentEngine } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 import 'dotenv/config';
 

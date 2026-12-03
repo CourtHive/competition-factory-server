@@ -1,10 +1,10 @@
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { queryGovernor, Tournament } from 'tods-competition-factory';
+import { queryGovernor, Tournament } from 'competition-factory';
 
 import { resolvePublicParticipantPolicy } from './participantPrivacyPolicy';
 import type { ITournamentStorage, IProviderStorage } from 'src/storage/interfaces';
 
-// The inferred return type reaches HydratedParticipant, which tods-competition-factory does not export, so
+// The inferred return type reaches HydratedParticipant, which competition-factory does not export, so
 // declaration emit cannot name it (TS2883). Each branch is named here through exported symbols instead.
 export type EventDataResult =
   | { error: string }

@@ -7,7 +7,7 @@
  * Uses an in-memory mock for `ITournamentStorage` so the test stays
  * decoupled from filesystem persistence.
  */
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { getParticipants } from './getParticipants';
 
 import type { ITournamentStorage, IProviderStorage } from 'src/storage/interfaces';

@@ -8,7 +8,7 @@
  * attribute filter removed it. Measured on a live ITA regional: 0 of 138 INDIVIDUALs carried `teams`.
  * Factory 7.20.0 (#5710) names `teams` in the default with the same four keys; CFS still sets its own.
  */
-import { mocksEngine, tournamentEngine, factoryConstants, fixtures } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, factoryConstants, fixtures } from 'competition-factory';
 
 import { getCompetitionScheduleMatchUps } from './getCompetitionScheduleMatchUps';
 import { PUBLIC_TEAM_TEMPLATE } from './participantPrivacyPolicy';

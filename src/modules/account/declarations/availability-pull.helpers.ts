@@ -4,7 +4,7 @@
  * service is a thin wire between storage, the declarations client, and the
  * executionQueue.
  */
-import { translateAvailabilityToPersonRequests } from 'tods-competition-factory';
+import { translateAvailabilityToPersonRequests } from 'competition-factory';
 
 import { CANONICAL_PERSON } from 'src/common/constants/canonicalPerson';
 

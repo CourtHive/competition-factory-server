@@ -1,6 +1,6 @@
 import { generateTournamentRecord } from '../../../../services/fileSystem/generateTournamentRecord';
 import { removeTournamentRecords } from '../../../../services/fileSystem/removeTournamentRecords';
-import { tournamentEngine, factoryConstants } from 'tods-competition-factory';
+import { tournamentEngine, factoryConstants } from 'competition-factory';
 import fileStorage from '../../../../services/fileSystem';
 import { setMatchUpStatus } from './setMatchUpStatus';
 import 'dotenv/config';

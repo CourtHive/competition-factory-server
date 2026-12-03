@@ -10,7 +10,7 @@ import * as physical from 'src/storage/postgres/physicalFootprintReader';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { commandTransaction } from 'src/storage/postgres/commandTransaction';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';

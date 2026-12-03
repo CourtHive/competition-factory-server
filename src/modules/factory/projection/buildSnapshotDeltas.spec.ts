@@ -1,5 +1,5 @@
 import { defined } from '../../../tests/helpers/defined';
-import { mocksEngine, tournamentEngineAsync } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngineAsync } from 'competition-factory';
 
 import { SNAPSHOT_CASCADE_COVERED_TABLES, SNAPSHOT_OWNED_TABLES, SNAPSHOT_SHARED_TABLES } from './projectionConstants';
 import { buildProjectionDeltas } from './buildProjectionDeltas';
@@ -158,7 +158,7 @@ describe('buildSnapshotDeltas', () => {
     // would leave orphans behind — the bug this whole path exists to fix.
     //
     // This is the assertion that caught match_up_competitors, and it only
-    // caught it in CI: locally node_modules/tods-competition-factory is a
+    // caught it in CI: locally node_modules/competition-factory is a
     // `link:` symlink to the sibling working copy, where the column IS present.
     // CI installs the pinned published version, which is what production runs.
     expect([...new Set(violations)]).toEqual([]);

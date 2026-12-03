@@ -76,7 +76,7 @@ export const SNAPSHOT_OWNED_TABLES = [
  * orphans — exactly the failure the snapshot exists to prevent. It is reached
  * instead by `ON DELETE CASCADE` from `match_ups.match_up_id`.
  *
- * A local run cannot catch this: node_modules/tods-competition-factory is a
+ * A local run cannot catch this: node_modules/competition-factory is a
  * `link:` symlink to the sibling working copy (6.26.0, where the column IS
  * present), while CI installs the pinned published version.
  *

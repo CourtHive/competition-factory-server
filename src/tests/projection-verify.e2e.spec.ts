@@ -1,5 +1,5 @@
 import { defined } from './helpers/defined';
-import { mocksEngine, tournamentEngineAsync } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngineAsync } from 'competition-factory';
 import { Pool } from 'pg';
 
 import { generateTournamentRecord } from 'src/services/fileSystem/generateTournamentRecord';

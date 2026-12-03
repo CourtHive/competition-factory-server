@@ -23,7 +23,7 @@
  * Requires STORAGE_PROVIDER=postgres + Redis (same as provisioner.e2e).
  */
 import { AppModule } from 'src/modules/app/app.module';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';

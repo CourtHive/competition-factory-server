@@ -1,4 +1,4 @@
-import { readModel } from 'tods-competition-factory';
+import { readModel } from 'competition-factory';
 import { randomUUID } from 'node:crypto';
 
 import type { IProjectionOutboxStorage, ProjectionDelta, SnapshotRequest } from 'src/storage/interfaces';

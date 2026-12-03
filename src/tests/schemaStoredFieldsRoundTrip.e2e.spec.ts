@@ -1,8 +1,8 @@
 import { defined } from './helpers/defined';
-import { mocksEngine, tournamentEngine, factoryConstants } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, factoryConstants } from 'competition-factory';
 import { TEMPLATE_SEEDING_ITF } from '@courthive/competition-catalogue';
 import { testTournamentId } from '../common/constants/test';
-import tournamentSchema from 'tods-competition-factory/schema/tournament.schema.json';
+import tournamentSchema from 'competition-factory/schema/tournament.schema.json';
 import asyncGlobalState from '../modules/factory/engines/asyncGlobalState';
 import { saveAndCommit } from './helpers/saveAndCommit';
 import { applyBodyParsers } from '../common/bodyParsers';

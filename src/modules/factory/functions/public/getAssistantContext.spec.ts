@@ -4,7 +4,7 @@
  * returns, so its events were always empty and its schedule status absent; factory 7.25.0's result types (#5986)
  * surfaced it. Uses an in-memory storage stub.
  */
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { getAssistantContext } from './getAssistantContext';
 
 import type { ITournamentStorage } from 'src/storage/interfaces';

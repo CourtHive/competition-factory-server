@@ -1,4 +1,4 @@
-import type { Tournament, tools } from 'tods-competition-factory';
+import type { Tournament, tools } from 'competition-factory';
 
 export const TOURNAMENT_STORAGE = Symbol('TOURNAMENT_STORAGE');
 

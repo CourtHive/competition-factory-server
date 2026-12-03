@@ -1,4 +1,4 @@
-import { fixtures, queryGovernor, factoryConstants } from 'tods-competition-factory';
+import { fixtures, queryGovernor, factoryConstants } from 'competition-factory';
 
 import { computeEffectiveConfig, type ProviderParticipantPrivacy } from '@courthive/provider-config';
 import type { IProviderStorage } from 'src/storage/interfaces';

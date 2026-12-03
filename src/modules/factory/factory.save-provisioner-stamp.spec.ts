@@ -1,4 +1,4 @@
-import { factoryConstants } from 'tods-competition-factory';
+import { factoryConstants } from 'competition-factory';
 import { Logger } from '@nestjs/common';
 
 import { MutationServicesService } from '../mutation-services/mutation-services.service';

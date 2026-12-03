@@ -4,7 +4,7 @@ import { AUDIT_STORAGE, type IAuditStorage, type AuditRow } from 'src/storage/in
 import { MutationServicesService } from '../mutation-services/mutation-services.service';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { executionQueue } from '../factory/functions/private/executionQueue';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 import { toActor } from './audit-actor';
 

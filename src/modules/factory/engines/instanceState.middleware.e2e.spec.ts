@@ -1,7 +1,7 @@
 import { defined } from '../../../tests/helpers/defined';
 import { Controller, Get, INestApplication, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { mocksEngine, tournamentEngineAsync } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngineAsync } from 'competition-factory';
 import request from 'supertest';
 
 import { InstanceStateMiddleware } from './instanceState.middleware';

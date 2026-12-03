@@ -24,7 +24,7 @@
  * Idempotent: re-running re-derives the same flag from the same records.
  */
 
-import { queryGovernor } from 'tods-competition-factory';
+import { queryGovernor } from 'competition-factory';
 import pg from 'pg';
 
 const args = process.argv.slice(2);

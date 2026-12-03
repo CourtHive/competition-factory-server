@@ -1,7 +1,7 @@
 import { PostgresDrawIntegrityFindingsStorage } from './postgres-draw-integrity-findings.storage';
 import { DrawIntegrityFindingsService } from 'src/modules/factory/helpers/drawIntegrityFindings';
-import { mocksEngine } from 'tods-competition-factory';
 import { getPostgresConfig } from './postgres.config';
+import { mocksEngine } from 'competition-factory';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';

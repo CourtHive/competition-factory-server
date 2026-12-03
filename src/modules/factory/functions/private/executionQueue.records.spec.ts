@@ -1,5 +1,5 @@
 import { defined } from '../../../../tests/helpers/defined';
-import { mocksEngine, tournamentEngineAsync, factoryConstants } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngineAsync, factoryConstants } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';

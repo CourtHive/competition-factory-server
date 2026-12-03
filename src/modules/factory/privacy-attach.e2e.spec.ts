@@ -1,4 +1,4 @@
-import { mocksEngine, factoryConstants, fixtures } from 'tods-competition-factory';
+import { mocksEngine, factoryConstants, fixtures } from 'competition-factory';
 import { AppModule } from 'src/modules/app/app.module';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';

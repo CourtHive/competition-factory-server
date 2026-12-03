@@ -7,7 +7,7 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import asyncGlobalState from '../factory/engines/asyncGlobalState';
 import { OperatorMatchService } from './operator-match.service';
 import { ForbiddenException } from '@nestjs/common';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

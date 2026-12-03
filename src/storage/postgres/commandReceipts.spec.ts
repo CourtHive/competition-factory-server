@@ -1,9 +1,9 @@
 import { scoreCommand, setMatchUpStatus } from 'src/modules/factory/functions/private/setMatchUpStatus';
 import { executionQueue } from 'src/modules/factory/functions/private/executionQueue';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
 import { commandFingerprint, CommandReceipts } from './commandReceipts';
 import { PostgresProviderStorage } from './postgres-provider.storage';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { afterCommandCommit } from './commandTransaction';
 import { getPostgresConfig } from './postgres.config';
 import { readFile } from 'node:fs/promises';

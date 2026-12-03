@@ -14,7 +14,7 @@
 import { AppModule } from 'src/modules/app/app.module';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { mocksEngine, tools } from 'tods-competition-factory';
+import { mocksEngine, tools } from 'competition-factory';
 import request from 'supertest';
 
 import { saveAndCommit } from 'src/tests/helpers/saveAndCommit';

@@ -13,9 +13,9 @@ import {
 
 import { toRow } from 'src/storage/postgres/calendarTournamentRow';
 import { getCalendarEntry } from 'src/helpers/getCalendarEntry';
-import { participantGovernor } from 'tods-competition-factory';
 import { isCalendarListed } from 'src/helpers/calendarListing';
 import { isTestTournamentId } from 'src/common/constants/test';
+import { participantGovernor } from 'competition-factory';
 import { SUCCESS } from 'src/common/constants/app';
 
 /**

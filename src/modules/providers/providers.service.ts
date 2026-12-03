@@ -6,7 +6,7 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import { refuseGenericTeamColorsWrite } from './team-display.contract';
 import { publicCalendar } from './helpers/publicCalendarEntry';
 import { Inject, Injectable } from '@nestjs/common';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 // constants and interfaces
 import { SUCCESS } from 'src/common/constants/app';

@@ -7,7 +7,7 @@ import {
 import { loadFetchedRecords } from '../../modules/factory/helpers/loadFetchedRecords';
 import asyncGlobalState from '../../modules/factory/engines/asyncGlobalState';
 import { queryEngine } from '../../modules/factory/engines/queryEngine';
-import { mocksEngine, tools, type Tournament } from 'tods-competition-factory';
+import { mocksEngine, tools, type Tournament } from 'competition-factory';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { commandTransaction } from './commandTransaction';
 import { markRecordRevision, recordRevision } from './recordRevision';

@@ -1,6 +1,6 @@
 import { checkDrawIntegrity, drawIntegrityMode, gateDrawIntegrity, MAX_LOGGED_ISSUES } from './drawIntegrity';
 import { BadRequestException, Logger } from '@nestjs/common';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 
 // A factory-generated record is the control: if the scan objects to what the factory itself produced, the scan (or
 // this wiring) is wrong. Every negative case breaks exactly one thing in a fresh copy of it.

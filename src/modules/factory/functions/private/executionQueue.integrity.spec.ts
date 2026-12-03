@@ -1,5 +1,5 @@
 import { drawIntegrityScanStats, drawScanner, resetDrawIntegrityMemory } from '../../helpers/executionQueueIntegrity';
-import { mocksEngine, tournamentEngine, tools } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, tools } from 'competition-factory';
 import { isTournamentLocked } from 'src/services/tournamentMutex';
 import { defined, itemStructure } from 'src/tests/helpers/defined';
 import { executionQueue } from './executionQueue';

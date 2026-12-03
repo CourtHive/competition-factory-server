@@ -1,4 +1,4 @@
-import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'competition-factory';
 
 import { createDeltaBuffer } from '../projection/deltaBuffer';
 import { subscriptionHandlers } from './getMutationEngine';

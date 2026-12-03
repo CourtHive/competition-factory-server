@@ -160,7 +160,7 @@ describe('calendarTournamentRow', () => {
  */
 describe('fidelity against a real factory entry', () => {
   it('round-trips an entry built by getTournamentCalendarEntry', async () => {
-    const { mocksEngine, tournamentEngine, queryGovernor }: any = await import('tods-competition-factory');
+    const { mocksEngine, tournamentEngine, queryGovernor }: any = await import('competition-factory');
 
     const { tournamentRecord } = mocksEngine.generateTournamentRecord({
       eventProfiles: [{ eventName: 'Main', drawProfiles: [{ drawSize: 8 }] }],
@@ -189,7 +189,7 @@ describe('fidelity against a real factory entry', () => {
   });
 
   it('leaves `remainder` empty — every real field has a home', async () => {
-    const { mocksEngine, tournamentEngine, queryGovernor }: any = await import('tods-competition-factory');
+    const { mocksEngine, tournamentEngine, queryGovernor }: any = await import('competition-factory');
 
     const { tournamentRecord } = mocksEngine.generateTournamentRecord({
       eventProfiles: [{ eventName: 'Main', drawProfiles: [{ drawSize: 8 }] }],

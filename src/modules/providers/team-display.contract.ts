@@ -1,4 +1,4 @@
-import { normalizeTeamPalette, type TeamColors } from 'tods-competition-factory';
+import { normalizeTeamPalette, type TeamColors } from 'competition-factory';
 import { BadRequestException } from '@nestjs/common';
 
 /** Validation plan for `PUT /provider/:providerId/team-display`, the only write path for provider teamColors. */

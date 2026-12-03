@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { getPostgresConfig } from '../../storage/postgres/postgres.config';
-import { mocksEngine, tournamentEngine, tools } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, tools } from 'competition-factory';
 import { getCompetitionScheduleMatchUps } from '../factory/functions/public/getCompetitionScheduleMatchUps';
 import { queryTournamentRecords } from '../factory/functions/private/queryTournamentRecords';
 import { warmEventDataCache } from '../factory/functions/private/warmEventDataCache';

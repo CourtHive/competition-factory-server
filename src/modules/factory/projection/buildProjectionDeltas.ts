@@ -1,4 +1,4 @@
-import { participantConstants, readModel } from 'tods-competition-factory';
+import { participantConstants, readModel } from 'competition-factory';
 
 import { ProjectionDelta } from 'src/storage/interfaces/projection-outbox-storage.interface';
 

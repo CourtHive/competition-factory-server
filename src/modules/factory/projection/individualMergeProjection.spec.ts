@@ -1,5 +1,5 @@
+import { mocksEngine, readModel } from 'competition-factory';
 import { defined } from '../../../tests/helpers/defined';
-import { mocksEngine, readModel } from 'tods-competition-factory';
 import { runWithRequestContext } from '../engines/requestContext';
 import { getMutationEngine } from '../engines/getMutationEngine';
 import { buildProjectionDeltas } from './buildProjectionDeltas';

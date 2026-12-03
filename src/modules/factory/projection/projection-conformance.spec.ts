@@ -6,7 +6,7 @@ import {
   globalState,
   readModel,
   topicConstants,
-} from 'tods-competition-factory';
+} from 'competition-factory';
 import { resolveTieFormat } from '@courthive/competition-catalogue';
 
 import { buildProjectionDeltas } from './buildProjectionDeltas';

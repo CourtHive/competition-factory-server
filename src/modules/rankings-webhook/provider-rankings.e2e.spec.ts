@@ -1,10 +1,10 @@
 import { createServer, type Server } from 'http';
 import { AddressInfo } from 'net';
 
-import { mocksEngine } from 'tods-competition-factory';
 import { AppModule } from 'src/modules/app/app.module';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { mocksEngine } from 'competition-factory';
 import request from 'supertest';
 
 import { PROVIDER_STORAGE, type IProviderStorage } from 'src/storage/interfaces';

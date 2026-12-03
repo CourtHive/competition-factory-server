@@ -1,5 +1,5 @@
 import { defined, itemStructure } from '../../tests/helpers/defined';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 
 import { ProviderKeyController } from './provider-key.controller';
 

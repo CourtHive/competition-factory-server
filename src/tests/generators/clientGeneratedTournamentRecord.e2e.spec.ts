@@ -4,7 +4,7 @@ import { AppModule } from '../../modules/app/app.module';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 
-import { mocksEngine, factoryConstants } from 'tods-competition-factory';
+import { mocksEngine, factoryConstants } from 'competition-factory';
 import { saveAndCommit } from '../helpers/saveAndCommit';
 import { seededRng } from '../helpers/seededRng';
 import { testTournamentId } from '../../common/constants/test';

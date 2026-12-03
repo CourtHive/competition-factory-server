@@ -1,5 +1,5 @@
 import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
-import { tournamentEngineAsync } from 'tods-competition-factory';
+import { tournamentEngineAsync } from 'competition-factory';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 
 import { PROJECTION_OUTBOX_STORAGE, type IProjectionOutboxStorage } from 'src/storage/interfaces';

@@ -1,4 +1,4 @@
-import { factoryConstants } from 'tods-competition-factory';
+import { factoryConstants } from 'competition-factory';
 
 import { MutationServicesService } from '../mutation-services/mutation-services.service';
 import { SnapshotProjectionService } from './projection/snapshot-projection.service';

@@ -1,5 +1,5 @@
 import { validateL1, validateL2, validateL3, validateTournamentRecord } from './validateTournamentRecord';
-import { mocksEngine, syncEngine } from 'tods-competition-factory';
+import { mocksEngine, syncEngine } from 'competition-factory';
 
 function makeMinimalRecord(overrides?: any) {
   return {

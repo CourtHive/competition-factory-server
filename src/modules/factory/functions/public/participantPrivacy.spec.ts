@@ -14,7 +14,7 @@
  * This file is the route tier: it proves each route hands the factory an UNMUTATED policy and returns
  * only what that policy permits.
  */
-import { mocksEngine, tournamentEngine, tools, fixtures } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, tools, fixtures } from 'competition-factory';
 
 import { getCompetitionScheduleMatchUps } from './getCompetitionScheduleMatchUps';
 import { publicParticipantPrivacyPolicy } from './participantPrivacyPolicy';

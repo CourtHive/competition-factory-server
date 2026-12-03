@@ -5,10 +5,10 @@
  * TMX clients connected via Socket.IO and joined to the tournament room
  * receive the tournamentMutation event.
  */
-import { mocksEngine } from 'tods-competition-factory';
 import { AppModule } from 'src/modules/app/app.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { mocksEngine } from 'competition-factory';
 import { io, Socket } from 'socket.io-client';
 import request from 'supertest';
 

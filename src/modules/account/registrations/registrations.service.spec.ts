@@ -1,4 +1,4 @@
-import { sanctioningEngine, tournamentEngine } from 'tods-competition-factory';
+import { sanctioningEngine, tournamentEngine } from 'competition-factory';
 import type { Mock, MockInstance } from 'vitest';
 
 /**

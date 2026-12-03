@@ -1,6 +1,6 @@
 import { UserCtx, type UserContext } from '../account/auth/decorators/user-context.decorator';
 import { ADMIN, CLIENT, PROVIDER_ADMIN, SUPER_ADMIN } from 'src/common/constants/roles';
-import { normalizeTeamPalette, type Participant } from 'tods-competition-factory';
+import { normalizeTeamPalette, type Participant } from 'competition-factory';
 import { Roles } from '../account/auth/decorators/roles.decorator';
 import { providerTeamColorPlan } from './team-display.contract';
 import { RolesGuard } from '../account/auth/guards/role.guard';

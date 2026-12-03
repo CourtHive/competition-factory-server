@@ -21,7 +21,7 @@ import {
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
-import { tools, tournamentEngine } from 'tods-competition-factory';
+import { tools, tournamentEngine } from 'competition-factory';
 
 import { DeclarationsClient, RegistrationSnapshot } from '../declarations/declarations-client.service';
 import { executionQueue as runExecutionQueue } from '../../factory/functions/private/executionQueue';

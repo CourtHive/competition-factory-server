@@ -1,5 +1,5 @@
 import { defined } from '../../../tests/helpers/defined';
-import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'competition-factory';
 
 import { subscriptionHandlers } from './getMutationEngine';
 import { runWithRequestContext } from './requestContext';

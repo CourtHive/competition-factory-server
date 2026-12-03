@@ -1,4 +1,4 @@
-import { syncEngine } from 'tods-competition-factory';
+import { syncEngine } from 'competition-factory';
 
 export type ValidationLevel = 'L1' | 'L2' | 'L3';
 

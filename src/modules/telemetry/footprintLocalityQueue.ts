@@ -1,4 +1,4 @@
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 import { supportsPhysicalFootprint } from '../../storage/postgres/physicalFootprintReader';
 import { recordRevision } from '../../storage/postgres/recordRevision';
 import type { FootprintLocality } from './footprintLocality';

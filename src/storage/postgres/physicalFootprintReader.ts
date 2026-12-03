@@ -1,5 +1,5 @@
 import type { PhysicalFootprintRead, PhysicalFootprintRequest } from '../interfaces/tournament-storage.interface';
-import type { DrawDefinition, Participant, Tournament } from 'tods-competition-factory';
+import type { DrawDefinition, Participant, Tournament } from 'competition-factory';
 import { ACTIVE_SHARD_CACHE_REVISIONS_SQL } from './shardCacheRevisionGuard';
 import { ACTIVE_SHARD_SYNC_SQL } from './physicalFootprintTrigger';
 import { commandClient, commandTransaction } from './commandTransaction';

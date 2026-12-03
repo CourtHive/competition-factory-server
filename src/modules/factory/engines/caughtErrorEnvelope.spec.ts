@@ -1,4 +1,4 @@
-import { asyncEngine, globalState } from 'tods-competition-factory';
+import { asyncEngine, globalState } from 'competition-factory';
 
 import asyncGlobalState from './asyncGlobalState';
 

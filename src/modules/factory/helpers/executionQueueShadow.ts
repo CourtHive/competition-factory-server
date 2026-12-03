@@ -1,8 +1,8 @@
 import { recordRevision } from 'src/storage/postgres/recordRevision';
 import { commandTransaction } from 'src/storage/postgres/commandTransaction';
 import { loadFetchedRecords } from './loadFetchedRecords';
+import { asyncEngine, tools } from 'competition-factory';
 import { shadowDifferences } from './shadowDifference';
-import { asyncEngine, tools } from 'tods-competition-factory';
 import asyncGlobalState from '../engines/asyncGlobalState';
 import { Logger } from '@nestjs/common';
 
