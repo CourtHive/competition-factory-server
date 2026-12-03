@@ -1,4 +1,4 @@
-import { defined } from '../../tests/helpers/defined';
+import { defined, itemStructure } from '../../tests/helpers/defined';
 import { fetchQueryRecords } from '../factory/helpers/fetchQueryRecords';
 import { recordRevision } from 'src/storage/postgres/recordRevision';
 import { queryTournamentRecords } from '../factory/functions/private/queryTournamentRecords';
@@ -64,7 +64,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical factor
       tournamentId: tournamentRecord.tournamentId,
       eventId: event.eventId,
       drawId: draw.drawId,
-      matchUpId: defined(defined(draw.structures)[0].matchUps)[0].matchUpId,
+      matchUpId: defined(itemStructure(defined(draw.structures)[0]).matchUps)[0].matchUpId,
     };
     try {
       vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS', ' , ' + ids.tournamentId + ', ' + ids.tournamentId + ' , ');

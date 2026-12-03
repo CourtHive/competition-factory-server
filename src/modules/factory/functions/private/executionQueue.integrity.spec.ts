@@ -1,7 +1,7 @@
 import { drawIntegrityScanStats, drawScanner, resetDrawIntegrityMemory } from '../../helpers/executionQueueIntegrity';
 import { mocksEngine, tournamentEngine, tools } from 'tods-competition-factory';
 import { isTournamentLocked } from 'src/services/tournamentMutex';
-import { defined } from 'src/tests/helpers/defined';
+import { defined, itemStructure } from 'src/tests/helpers/defined';
 import { executionQueue } from './executionQueue';
 import { Logger } from '@nestjs/common';
 
@@ -153,7 +153,9 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
     const scored = new Set([first, second, third].map((method) => method.params.matchUpId));
     const draw = defined(defined(record.events)[0].drawDefinitions)[0];
     const unsorted = defined(
-      draw.structures?.[0].matchUps?.find((matchUp) => matchUp.roundNumber === 1 && !scored.has(matchUp.matchUpId)),
+      itemStructure(draw.structures?.[0]).matchUps?.find(
+        (matchUp) => matchUp.roundNumber === 1 && !scored.has(matchUp.matchUpId),
+      ),
     );
     defined(unsorted.drawPositions).reverse();
     const storage = storageFor(record);

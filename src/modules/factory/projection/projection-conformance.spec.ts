@@ -1141,6 +1141,7 @@ describe('projection conformance — incremental path ≡ rebuild path (byte-ide
       for (const event of tournamentRecord.events ?? []) {
         for (const drawDefinition of event.drawDefinitions ?? []) {
           for (const structure of drawDefinition.structures ?? []) {
+            if (structure.structureType === 'CONTAINER') continue;
             for (const matchUp of structure.matchUps ?? []) {
               delete matchUp.loserMatchUpId;
               delete matchUp.winnerMatchUpId;

@@ -1,4 +1,4 @@
-import { defined } from '../../tests/helpers/defined';
+import { defined, itemStructure } from '../../tests/helpers/defined';
 import {
   readPhysicalFootprint,
   supportsPhysicalFootprint,
@@ -415,7 +415,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
       );
       await prepare(record);
       const draw = defined(defined(record.events)[0].drawDefinitions)[0],
-        structure = defined(draw.structures)[0];
+        structure = itemStructure(defined(draw.structures)[0]);
       const match = defined(defined(structure.matchUps).find((m) => m.roundNumber === 1));
       for (const call of [
         { method: 'matchUpActions', params: { eventId: 'E1', drawId: 'D1', matchUpId: match.matchUpId } },

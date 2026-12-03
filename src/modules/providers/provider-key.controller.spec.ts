@@ -1,4 +1,4 @@
-import { defined } from '../../tests/helpers/defined';
+import { defined, itemStructure } from '../../tests/helpers/defined';
 import { mocksEngine } from 'tods-competition-factory';
 
 import { ProviderKeyController } from './provider-key.controller';
@@ -32,7 +32,9 @@ function recordWithoutEdges() {
       },
     },
   });
-  const matchUps = defined(defined(defined(tournamentRecord.events)[0].drawDefinitions)[0].structures)[0].matchUps;
+  const matchUps = itemStructure(
+    defined(defined(defined(tournamentRecord.events)[0].drawDefinitions)[0].structures)[0],
+  ).matchUps;
   for (const matchUp of defined(matchUps)) delete matchUp.winnerMatchUpId;
   return tournamentRecord;
 }
