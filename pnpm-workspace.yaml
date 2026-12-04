@@ -14,7 +14,7 @@ packages: []
 # and the change is reverted here.
 #
 # Measured afterwards against this repo's own package.json and pnpm-lock.yaml,
-# with tods-competition-factory@6.38.0 13.9 hours old — well inside the window:
+# with factory 6.38.0 13.9 hours old — well inside the window:
 # `1440` plus these unversioned entries installs cleanly. The exempt list works.
 #
 # The real cause was competition-factory-server's audit-worker sub-package,
