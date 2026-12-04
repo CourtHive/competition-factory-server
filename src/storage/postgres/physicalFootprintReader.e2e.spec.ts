@@ -1,3 +1,4 @@
+import { defined, itemStructure } from '../../tests/helpers/defined';
 import {
   readPhysicalFootprint,
   supportsPhysicalFootprint,
@@ -6,7 +7,7 @@ import {
 import { loadFetchedRecords } from '../../modules/factory/helpers/loadFetchedRecords';
 import asyncGlobalState from '../../modules/factory/engines/asyncGlobalState';
 import { queryEngine } from '../../modules/factory/engines/queryEngine';
-import { mocksEngine, tools, type Tournament } from 'tods-competition-factory';
+import { mocksEngine, tools, type Tournament } from 'competition-factory';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { commandTransaction } from './commandTransaction';
 import { markRecordRevision, recordRevision } from './recordRevision';
@@ -22,7 +23,6 @@ const drawPlan = (drawIds: string[]) =>
 const scorePlan = (drawId: string) =>
   tools.getMutationFootprint({
     methods: [{ method: 'setMatchUpStatus', params: { drawId } }],
-    outcomePipeline: 'v2',
   });
 const actionPlan = (eventId: string, drawId: string) =>
   tools.getQueryFootprint({
@@ -414,9 +414,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
           }).tournamentRecord,
       );
       await prepare(record);
-      const draw = record.events[0].drawDefinitions[0],
-        structure = draw.structures[0];
-      const match = structure.matchUps.find((m) => m.roundNumber === 1);
+      const draw = defined(defined(record.events)[0].drawDefinitions)[0],
+        structure = itemStructure(defined(draw.structures)[0]);
+      const match = defined(defined(structure.matchUps).find((m) => m.roundNumber === 1));
       for (const call of [
         { method: 'matchUpActions', params: { eventId: 'E1', drawId: 'D1', matchUpId: match.matchUpId } },
         {

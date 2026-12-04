@@ -1,5 +1,5 @@
-import type { Tournament, TournamentRecords } from 'tods-competition-factory';
-import { factoryConstants, globalState } from 'tods-competition-factory';
+import type { Tournament, TournamentRecords } from 'competition-factory';
+import { factoryConstants, globalState } from 'competition-factory';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 // `capturedClock` is declared locally so this compiles against a factory that predates it; the

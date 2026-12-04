@@ -6,7 +6,7 @@ import { TournamentStorageService } from '../tournament-storage.service';
 import { commandFingerprint, CommandReceipts } from './commandReceipts';
 import { PostgresCalendarStorage } from './postgres-calendar.storage';
 import { PostgresProviderStorage } from './postgres-provider.storage';
-import { participantGovernor } from 'tods-competition-factory';
+import { participantGovernor } from 'competition-factory';
 import { getPostgresConfig } from './postgres.config';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';

@@ -1,5 +1,5 @@
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { queryGovernor, Tournament } from 'tods-competition-factory';
+import { queryGovernor, Tournament } from 'competition-factory';
 
 import { findEventForDraw, resolvePublicParticipantPolicy } from './participantPrivacyPolicy';
 import type { ITournamentStorage, IProviderStorage } from 'src/storage/interfaces';

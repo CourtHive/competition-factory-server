@@ -1,4 +1,4 @@
-import { topicConstants } from 'tods-competition-factory';
+import { topicConstants } from 'competition-factory';
 
 import { runWithRequestContext } from './requestContext';
 import { createDeltaBuffer } from '../projection/deltaBuffer';

@@ -1,4 +1,4 @@
-import { queryGovernor, policyGovernor, factoryConstants } from 'tods-competition-factory';
+import { queryGovernor, policyGovernor, factoryConstants } from 'competition-factory';
 import { computeEffectiveConfig } from '@courthive/provider-config';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';

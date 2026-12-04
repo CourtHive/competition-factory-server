@@ -1,4 +1,4 @@
-import { mocksEngine, topicConstants } from 'tods-competition-factory';
+import { mocksEngine, topicConstants } from 'competition-factory';
 import { Logger } from '@nestjs/common';
 import {
   drawIdsFromNotice,

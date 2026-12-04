@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Every `link:` override this repo carries (tods-competition-factory,
+# Every `link:` override this repo carries (competition-factory,
 # @courthive/provider-config, @courthive/i18n) is a PUBLISHED package, so CI strips
 # them all and installs from the registry.
 #

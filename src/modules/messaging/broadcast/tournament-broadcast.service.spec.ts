@@ -1,7 +1,7 @@
 import { TournamentBroadcastService } from './tournament-broadcast.service';
 import { ProjectorService } from 'src/modules/projectors/projector.service';
 import { RecordingRealtime } from 'src/tests/helpers/recordingRealtime';
-import { topicConstants } from 'tods-competition-factory';
+import { topicConstants } from 'competition-factory';
 import type { Mock } from 'vitest';
 
 describe('TournamentBroadcastService', () => {

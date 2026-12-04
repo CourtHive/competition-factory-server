@@ -1,5 +1,5 @@
 import { configureCompetitionClock, getPinnedCompetitionClock, resetCompetitionClock } from './competitionClockConfig';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 // Clock plan slice 0-d.5: a dedicated demo process may pin the factory's clocks; nothing else may.
 const PINNED = '2026-05-17T15:30:00.000Z';

@@ -7,7 +7,7 @@
 // only `getParticipants` resolved the owning provider or honoured an attached
 // policy. These tests pin the contract in one place so it cannot drift again.
 
-import { fixtures, factoryConstants } from 'tods-competition-factory';
+import { fixtures, factoryConstants } from 'competition-factory';
 
 import {
   buildParticipantPrivacyPolicy,

@@ -85,7 +85,7 @@ the consumer's seq-gap guard (courthive-query #93) is what makes that safe.
 
 ## Byte-identity: one row shape, three producers
 
-The row builders live in the **factory** `readModel` toolkit (`tods-competition-factory` →
+The row builders live in the **factory** `readModel` toolkit (`competition-factory` →
 `src/query/readModel/`) and are the single source of the read-model shape. Three paths reuse the *same* builders,
 so they cannot diverge:
 

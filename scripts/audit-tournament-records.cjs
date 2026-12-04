@@ -17,7 +17,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const factory = require('tods-competition-factory');
+const factory = require('competition-factory');
 const { drawsGovernor } = factory;
 
 const ISSUE_ORDER = [

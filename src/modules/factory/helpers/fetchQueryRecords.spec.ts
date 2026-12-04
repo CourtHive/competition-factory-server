@@ -1,6 +1,6 @@
 import { queryTournamentRecords } from '../functions/private/queryTournamentRecords';
 import { fetchQueryRecords, planQueryRead } from './fetchQueryRecords';
-import { factoryConstants, tools } from 'tods-competition-factory';
+import { factoryConstants, tools } from 'competition-factory';
 import { describe, it, expect, vi } from 'vitest';
 
 // constants and types

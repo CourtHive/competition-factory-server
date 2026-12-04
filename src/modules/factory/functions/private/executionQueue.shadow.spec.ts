@@ -1,5 +1,5 @@
 import { resetShardShadowStats, shardShadowStats } from '../../helpers/executionQueueShadow';
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';

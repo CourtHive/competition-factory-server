@@ -1,4 +1,4 @@
-import { queryGovernor } from 'tods-competition-factory';
+import { queryGovernor } from 'competition-factory';
 import { FactoryService } from './factory.service';
 
 // The factory's published ESM build exposes `queryGovernor` as a module export whose properties
@@ -6,7 +6,7 @@ import { FactoryService } from './factory.service';
 // why this only shows up post-migration, and only against the PUBLISHED package (a link:../factory
 // override resolves differently and hides it). Re-export a shallow copy so the spy has a mutable
 // target; FactoryService imports the same mocked module, so it calls through that copy.
-vi.mock('tods-competition-factory', async (importOriginal) => {
+vi.mock('competition-factory', async (importOriginal) => {
   const actual = await importOriginal<any>();
   return { ...actual, queryGovernor: { ...actual.queryGovernor } };
 });

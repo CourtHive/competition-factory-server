@@ -174,7 +174,7 @@ settings:
 overrides:
   typescript: 6.0.3
   serve-static@<2: '>=2.2.0'
-  tods-competition-factory: link:../factory/packages/competition-factory
+  competition-factory: link:../factory/packages/competition-factory
   '@courthive/provider-config': link:../provider-config
   '@courthive/i18n': link:../courthive-i18n
   brace-expansion@1: '>=1.1.16'
@@ -241,6 +241,9 @@ importers:
       class-validator:
         specifier: ^0.15.0
         version: 0.15.1
+      competition-factory:
+        specifier: link:../factory/packages/competition-factory
+        version: link:../factory/packages/competition-factory
       compression:
         specifier: ^1.7.4
         version: 1.8.2(supports-color@8.1.1)
@@ -277,9 +280,6 @@ importers:
       socket.io:
         specifier: 4.8.4
         version: 4.8.4(supports-color@8.1.1)
-      tods-competition-factory:
-        specifier: link:../factory/packages/competition-factory
-        version: link:../factory/packages/competition-factory
       tslib:
         specifier: ^2.6.2
         version: 2.9.1

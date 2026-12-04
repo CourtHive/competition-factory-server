@@ -1,5 +1,5 @@
 import { CREATED_BY_USER_ID } from 'src/modules/factory/helpers/checkTournamentAccess';
-import { queryGovernor } from 'tods-competition-factory';
+import { queryGovernor } from 'competition-factory';
 
 /**
  * Read the tournament-level publish flag.

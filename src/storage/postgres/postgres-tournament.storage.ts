@@ -12,7 +12,7 @@ import {
 import { FENCED_BY_NEWER_OWNER, SUCCESS } from 'src/common/constants/app';
 import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { factoryConstants } from 'tods-competition-factory';
+import { factoryConstants } from 'competition-factory';
 import { afterCommandCommit, commandClient } from './commandTransaction';
 import { PG_POOL } from './postgres.config';
 import { Pool } from 'pg';
