@@ -454,3 +454,37 @@ describe('asyncGlobalState — notice buffer for rollback', () => {
     });
   });
 });
+
+describe('asyncGlobalState — deleteNotice', () => {
+  const subscriptions = { modifyMatchUp: () => undefined, deletedMatchUpIds: () => undefined, audit: () => undefined };
+  const topicsAndKeys = () =>
+    asyncGlobalState
+      .getNoticeBuffer()
+      .map(({ topic, key }) => `${topic}:${key ?? '-'}`)
+      .sort();
+
+  const seed = () => {
+    asyncGlobalState.setSubscriptions({ subscriptions });
+    asyncGlobalState.addNotice({ topic: 'modifyMatchUp', payload: { matchUp: { matchUpId: 'm1' } }, key: 'm1' });
+    asyncGlobalState.addNotice({ topic: 'modifyMatchUp', payload: { matchUp: { matchUpId: 'm2' } }, key: 'm2' });
+    asyncGlobalState.addNotice({ topic: 'deletedMatchUpIds', payload: { matchUpIds: ['m1'] }, key: undefined as any });
+    asyncGlobalState.addNotice({ topic: 'audit', payload: { detail: [] }, key: undefined as any });
+  };
+
+  it('with a topic, removes only that topic’s notice for the key and keeps every other topic', async () => {
+    await asyncGlobalState.runWithInstanceState(async () => {
+      seed();
+      asyncGlobalState.deleteNotice({ key: 'm1', topic: 'modifyMatchUp' });
+      expect(topicsAndKeys()).toEqual(['audit:-', 'deletedMatchUpIds:-', 'modifyMatchUp:m2']);
+    });
+  });
+
+  it('without a topic, removes the key’s notices of every topic', async () => {
+    await asyncGlobalState.runWithInstanceState(async () => {
+      seed();
+      asyncGlobalState.addNotice({ topic: 'audit', payload: { detail: [] }, key: 'm1' });
+      asyncGlobalState.deleteNotice({ key: 'm1' } as any);
+      expect(topicsAndKeys()).toEqual(['audit:-', 'deletedMatchUpIds:-', 'modifyMatchUp:m2']);
+    });
+  });
+});
