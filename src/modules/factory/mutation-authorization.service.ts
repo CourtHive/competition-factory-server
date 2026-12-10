@@ -44,7 +44,7 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import { GRANT_STORAGE, type IGrantStorage } from 'src/storage/interfaces';
 import { PROVIDER_STORAGE, type IProviderStorage } from 'src/storage/interfaces';
 import { AssignmentsService } from './assignments.service';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 
 export type MutationGateParams = {
   /** Named official scoring always requires scoped access at this verified provider. */
@@ -271,10 +271,14 @@ export class MutationAuthorizationService {
     let grants;
     try {
       grants = await this.grantStorage.findForSubject(userContext.userId, tournamentId);
-    } catch {
-      // Storage unavailable (non-Postgres deployment) — fall through to the
-      // coarse gates rather than denying every mutation.
-      return null;
+    } catch (error) {
+      // Fail closed (P68). An unread grant store cannot say whether a narrower court, event or time window applies,
+      // so the request is refused, not run unscoped. Thrown rather than returned as a denial: the score route only
+      // logs a denial while ENFORCE_SCORE_ROUTE_AUTHORIZATION is off, and this must stop the mutation on every path.
+      // 503, not 403: the user may well be authorized; the server could not check, and a retry can succeed.
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`[grant scope] unverifiable for ${userContext.userId} on ${tournamentId}: ${message}`);
+      throw new ServiceUnavailableException('Grant scope could not be verified; try again');
     }
     if (!grants.length) return null; // no scoped grants → unrestricted here
 
