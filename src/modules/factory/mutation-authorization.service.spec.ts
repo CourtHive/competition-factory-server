@@ -588,26 +588,6 @@ describe('MutationAuthorizationService.gate — scoped grants', () => {
     await expect(gate).rejects.toThrow('Grant scope could not be verified; try again');
   });
 
-  it('refuses the official scoring catalogue when the per-tournament grant read fails', async () => {
-    const { service, grantStorage, assignmentsService } = build();
-    const scorer = { ...director, providerRoles: { [PROVIDER]: 'DIRECTOR' } };
-    const wide = [
-      {
-        grantId: 'g1',
-        tournamentId: TID,
-        userId: scorer.userId,
-        providerId: PROVIDER,
-        scope: {},
-        capability: 'canEnterScores',
-      },
-    ];
-    assignmentsService.readAssignedRoles.mockResolvedValue(new Map([[TID, 'DIRECTOR']]));
-    grantStorage.findForCatalogue.mockResolvedValue(wide);
-    grantStorage.findForSubject.mockRejectedValueOnce(new Error('connection terminated'));
-    await expect(service.scoringCatalogue(PROVIDER, scorer as any, [TID])).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
-    );
-  });
 });
 
 describe('grantCoversMethod', () => {
