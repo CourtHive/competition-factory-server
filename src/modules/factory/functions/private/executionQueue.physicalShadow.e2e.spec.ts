@@ -10,7 +10,7 @@ import * as physical from 'src/storage/postgres/physicalFootprintReader';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { commandTransaction } from 'src/storage/postgres/commandTransaction';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
-import { mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -128,7 +128,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       .flatMap((e) => e.drawDefinitions)
       .find((d) => d.drawId === drawId)
       .structures[0].matchUps.find((m) => m.roundNumber === 1).matchUpId;
-    tournamentEngine.outcomePipeline('v2');
     tournamentEngine.setClock('2026-11-23T12:00:00Z');
     await prepare();
     expect(await execute(command())).toMatchObject({ success: true, durableReceipt: true });
@@ -163,7 +162,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => {
     tournamentEngine.setClock();
-    tournamentEngine.outcomePipeline('v1');
     vi.unstubAllEnvs();
     await pool?.end();
     if (peer) {

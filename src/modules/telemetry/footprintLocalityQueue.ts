@@ -1,4 +1,4 @@
-import { globalState, tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 import { supportsPhysicalFootprint } from '../../storage/postgres/physicalFootprintReader';
 import { recordRevision } from '../../storage/postgres/recordRevision';
 import type { FootprintLocality } from './footprintLocality';
@@ -23,7 +23,6 @@ export function observeQueueRead(
           methods,
           tournamentId: id,
           activeTournamentId: id,
-          outcomePipeline: globalState.getOutcomePipeline(),
         });
         if (!footprint.tournament) drawIds = footprint.drawIds;
         eligible = supportsPhysicalFootprint({ tournamentId: id, footprint });

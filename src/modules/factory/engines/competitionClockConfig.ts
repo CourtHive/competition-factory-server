@@ -1,4 +1,4 @@
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 /**
  * Pin the factory's clocks for a DEDICATED DEMO PROCESS. Slice 0-d.5 of

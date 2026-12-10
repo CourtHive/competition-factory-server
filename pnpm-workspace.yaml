@@ -14,7 +14,7 @@ packages: []
 # and the change is reverted here.
 #
 # Measured afterwards against this repo's own package.json and pnpm-lock.yaml,
-# with tods-competition-factory@6.38.0 13.9 hours old — well inside the window:
+# with factory 6.38.0 13.9 hours old — well inside the window:
 # `1440` plus these unversioned entries installs cleanly. The exempt list works.
 #
 # The real cause was competition-factory-server's audit-worker sub-package,
@@ -24,7 +24,7 @@ packages: []
 # each sub-package its own workspace root. Nothing was ever wrong here.
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
-  - 'tods-competition-factory'
+  - 'competition-factory'
   - 'courthive-*'
   - '@courthive/*'
   - 'pdf-factory'
@@ -57,7 +57,7 @@ overrides:
   # blocking TypeScript major bumps. Remove when the toolchain supports TS7.
   typescript: 6.0.3
   'serve-static@<2': '>=2.2.0'
-  tods-competition-factory: link:../factory/packages/competition-factory
+  competition-factory: link:../factory/packages/competition-factory
   '@courthive/provider-config': link:../provider-config
   '@courthive/i18n': link:../courthive-i18n
   # Security override — brace-expansion ReDoS (GHSA-3jxr-9vmj-r5cp); dev-only,

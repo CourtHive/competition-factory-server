@@ -1,5 +1,5 @@
 import { CREATED_BY_USER_ID } from 'src/modules/factory/helpers/checkTournamentAccess';
-import { queryGovernor } from 'tods-competition-factory';
+import { queryGovernor } from 'competition-factory';
 
 /**
  * Read the tournament-level publish flag.
@@ -24,7 +24,16 @@ function isPublished(tournamentRecord: any): boolean {
   }
 }
 
-export function getCalendarEntry({ tournamentRecord }) {
+/**
+ * The factory's calendar entry plus the two server-only projections added below. Named here because the
+ * factory types the entry with types its package does not export, and the build emits declarations.
+ */
+export type CalendarEntry = ReturnType<typeof queryGovernor.getTournamentCalendarEntry> & {
+  createdByUserId?: string;
+  published: boolean;
+};
+
+export function getCalendarEntry({ tournamentRecord }): CalendarEntry {
   // The lightweight calendar-list entry shape is derived by the factory
   // (queryGovernor.getTournamentCalendarEntry) so the server and any client
   // produce an identical entry. Here we add only the server-specific projections:

@@ -1,7 +1,7 @@
 import { AppModule } from 'src/modules/app/app.module';
-import { mocksEngine } from 'tods-competition-factory';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { mocksEngine } from 'competition-factory';
 import request from 'supertest';
 
 import { testTournamentId } from 'src/common/constants/test';

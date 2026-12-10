@@ -1,4 +1,4 @@
-import { readModel } from 'tods-competition-factory';
+import { readModel } from 'competition-factory';
 
 import { CANONICAL_PERSON } from 'src/common/constants/canonicalPerson';
 

@@ -1,12 +1,16 @@
 import { recordRevision } from 'src/storage/postgres/recordRevision';
 import { commandTransaction } from 'src/storage/postgres/commandTransaction';
 import { loadFetchedRecords } from './loadFetchedRecords';
+import { asyncEngine, tools } from 'competition-factory';
 import { shadowDifferences } from './shadowDifference';
-import { asyncEngine, tools } from 'tods-competition-factory';
 import asyncGlobalState from '../engines/asyncGlobalState';
 import { Logger } from '@nestjs/common';
 
-import type { ITournamentStorage, PhysicalFootprintReader } from 'src/storage/interfaces/tournament-storage.interface';
+import type {
+  ITournamentStorage,
+  PhysicalFootprintReader,
+  PhysicalFootprintRequest,
+} from 'src/storage/interfaces/tournament-storage.interface';
 import type { PoolClient } from 'pg';
 
 // For its module-scope setup: the governors' methods and the async state provider every engine here relies on.
@@ -111,7 +115,7 @@ export function physicalShadowTransaction(
   return read ? { client, read } : undefined;
 }
 
-type Footprint = ReturnType<typeof tools.getMutationFootprint>;
+type Footprint = PhysicalFootprintRequest['footprint'];
 
 async function physicalPartial(transaction: ShadowTransaction, full: object, methods: any[], footprint: Footprint) {
   const expected = recordRevision(full);
@@ -156,8 +160,6 @@ async function physicalPartial(transaction: ShadowTransaction, full: object, met
   }
 }
 
-type OutcomePipeline = Parameters<typeof tools.getMutationFootprint>[0]['outcomePipeline'];
-
 /**
  * Inside the lock, BEFORE the queue runs (it mutates the fetched record in place). Returns undefined when this
  * mutation is not checked. `methods` must be final: after `resolveMatchUpReferences` has filled in drawIds.
@@ -166,14 +168,12 @@ export async function planShardShadow({
   methods,
   tournamentIds,
   tournamentRecords,
-  outcomePipeline,
   transaction,
   rollbackOnError,
 }: {
   methods: any[];
   tournamentIds: string[];
   tournamentRecords: Record<string, any>;
-  outcomePipeline?: OutcomePipeline;
   transaction?: ShadowTransaction;
   rollbackOnError?: boolean;
 }): Promise<ShadowPlan | undefined> {
@@ -182,7 +182,7 @@ export async function planShardShadow({
   if (!tournamentRecord) return undefined;
 
   try {
-    const footprint = tools.getMutationFootprint({ methods, outcomePipeline });
+    const footprint = tools.getMutationFootprint({ methods });
     if (footprint?.tournament) {
       stats.wholeRecord += 1;
       return undefined;

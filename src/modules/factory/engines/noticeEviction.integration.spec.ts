@@ -1,4 +1,4 @@
-import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, globalState, topicConstants } from 'competition-factory';
 
 import { runWithRequestContext } from './requestContext';
 import { subscriptionHandlers } from './getMutationEngine';

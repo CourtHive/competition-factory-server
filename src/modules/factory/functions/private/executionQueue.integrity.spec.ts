@@ -1,6 +1,7 @@
 import { drawIntegrityScanStats, drawScanner, resetDrawIntegrityMemory } from '../../helpers/executionQueueIntegrity';
-import { mocksEngine, tournamentEngine, tools } from 'tods-competition-factory';
+import { mocksEngine, tournamentEngine, tools } from 'competition-factory';
 import { isTournamentLocked } from 'src/services/tournamentMutex';
+import { defined, itemStructure } from 'src/tests/helpers/defined';
 import { executionQueue } from './executionQueue';
 import { Logger } from '@nestjs/common';
 
@@ -96,7 +97,9 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
 
     // The positive control: the hook DID run, on the draw the score landed in. Silence is a clean draw, not a no-op.
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(scan.mock.calls[0][0]).toMatchObject({ drawId: record.events[0].drawDefinitions[0].drawId });
+    expect(scan.mock.calls[0][0]).toMatchObject({
+      drawId: defined(defined(record.events)[0].drawDefinitions)[0].drawId,
+    });
     expect(integrityLines(warn)).toEqual([]);
     expect(integrityLines(log)).toEqual([]);
   });
@@ -105,15 +108,16 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
     // addDrawDefinition accepts a draw whose LOSER link has no source round; the wholesale-save gate would see it,
     // and until now nothing on this path did.
     const template = generated();
-    const drawDefinition = structuredClone(template.events[0].drawDefinitions[0]);
-    const loserLink = drawDefinition.links.find((link: any) => link.linkType === 'LOSER');
+    const drawDefinition = structuredClone(defined(defined(template.events)[0].drawDefinitions)[0]);
+    const loserLink = defined(drawDefinition.links?.find((link) => link.linkType === 'LOSER'));
     delete loserLink.source.roundNumber;
     const record = structuredClone(template);
-    record.events[0].drawDefinitions = [];
+    const event = defined(record.events)[0];
+    event.drawDefinitions = [];
     const storage = storageFor(record);
 
     const result: any = await run(storage, record.tournamentId, [
-      { method: 'addDrawDefinition', params: { drawDefinition, eventId: record.events[0].eventId } },
+      { method: 'addDrawDefinition', params: { drawDefinition, eventId: event.eventId } },
     ]);
     expect(result).toMatchObject({ success: true });
     await flushImmediates();
@@ -147,11 +151,13 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
     const record = generated();
     const [first, second, third] = scoreMethods(record, 3);
     const scored = new Set([first, second, third].map((method) => method.params.matchUpId));
-    const draw = record.events[0].drawDefinitions[0];
-    const unsorted = draw.structures[0].matchUps.find(
-      (matchUp: any) => matchUp.roundNumber === 1 && !scored.has(matchUp.matchUpId),
+    const draw = defined(defined(record.events)[0].drawDefinitions)[0];
+    const unsorted = defined(
+      itemStructure(draw.structures?.[0]).matchUps?.find(
+        (matchUp) => matchUp.roundNumber === 1 && !scored.has(matchUp.matchUpId),
+      ),
     );
-    unsorted.drawPositions.reverse();
+    defined(unsorted.drawPositions).reverse();
     const storage = storageFor(record);
 
     expect(await run(storage, record.tournamentId, [first])).toMatchObject({ success: true });
@@ -216,7 +222,7 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
 
   it('finds touched draws from notices: a draw edit is scanned, a tournament edit is not', async () => {
     const record = generated();
-    const drawId = record.events[0].drawDefinitions[0].drawId;
+    const drawId = defined(defined(record.events)[0].drawDefinitions)[0].drawId;
     const storage = storageFor(record);
     const scan = vi.spyOn(drawScanner, 'getDrawInconsistencies');
 
@@ -252,7 +258,8 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
 
   it('a deleted draw is not scanned, and is forgotten', async () => {
     const record = generated();
-    const draw = record.events[0].drawDefinitions[0];
+    const event = defined(record.events)[0];
+    const draw = defined(event.drawDefinitions)[0];
     const storage = storageFor(record);
     const scan = vi.spyOn(drawScanner, 'getDrawInconsistencies');
 
@@ -263,7 +270,7 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
     const result: any = await run(storage, record.tournamentId, [
       {
         method: 'deleteDrawDefinitions',
-        params: { eventId: record.events[0].eventId, drawIds: [draw.drawId], force: true },
+        params: { eventId: event.eventId, drawIds: [draw.drawId], force: true },
       },
     ]);
     expect(result).toMatchObject({ success: true });
@@ -288,14 +295,16 @@ describe('executionQueue draw integrity (report only, deferred)', () => {
   it('DRAW_INTEGRITY_MODE=enforce still only REPORTS on this path: the broken draw is saved', async () => {
     process.env.DRAW_INTEGRITY_MODE = 'enforce';
     const template = generated();
-    const drawDefinition = structuredClone(template.events[0].drawDefinitions[0]);
-    delete drawDefinition.links.find((link: any) => link.linkType === 'LOSER').source.roundNumber;
+    const drawDefinition = structuredClone(defined(defined(template.events)[0].drawDefinitions)[0]);
+    const loserLink = defined(drawDefinition.links?.find((link) => link.linkType === 'LOSER'));
+    delete loserLink.source.roundNumber;
     const record = structuredClone(template);
-    record.events[0].drawDefinitions = [];
+    const event = defined(record.events)[0];
+    event.drawDefinitions = [];
     const storage = storageFor(record);
 
     const result: any = await run(storage, record.tournamentId, [
-      { method: 'addDrawDefinition', params: { drawDefinition, eventId: record.events[0].eventId } },
+      { method: 'addDrawDefinition', params: { drawDefinition, eventId: event.eventId } },
     ]);
     expect(result).toMatchObject({ success: true });
     await flushImmediates();

@@ -1,4 +1,4 @@
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 
 import { ProjectionRebuildService } from './projection-rebuild.service';
 

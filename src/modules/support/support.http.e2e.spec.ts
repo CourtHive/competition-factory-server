@@ -2,8 +2,8 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import { ensureUser, signSessionToken } from 'src/tests/helpers/sessionToken';
 import { PG_POOL } from 'src/storage/postgres/postgres.config';
 import { AppModule } from 'src/modules/app/app.module';
-import { mocksEngine } from 'tods-competition-factory';
 import type { INestApplication } from '@nestjs/common';
+import { mocksEngine } from 'competition-factory';
 import { randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';

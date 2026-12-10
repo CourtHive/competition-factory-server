@@ -10,7 +10,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { tournamentGovernor } from 'tods-competition-factory';
+import { tournamentGovernor } from 'competition-factory';
 
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { FactoryService } from '../factory/factory.service';
