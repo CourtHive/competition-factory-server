@@ -1,4 +1,3 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { describe, it, expect, vi } from 'vitest';
 import { OperatorMatchEnabled } from './operator.controller';
 import { OperatorMatchService } from './operator-match.service';
@@ -6,6 +5,12 @@ import { scoreRequest, operatorScorePrecondition } from './scoreRequest';
 import { matchRequest } from './matchRequest';
 import { markRecordRevision, recordRevision } from 'src/storage/postgres/recordRevision';
 import type { UserContext } from '../account/auth/decorators/user-context.decorator';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 
 const ids = { tournamentId: 't', drawId: 'd', eventId: 'e', matchUpId: 'm' };
 const user: UserContext = {
@@ -123,6 +128,19 @@ describe('operator boundary', () => {
       await expect(service.read(ids, { ...user, ...change })).rejects.toBeInstanceOf(ForbiddenException);
     }
     expect(dto).not.toHaveBeenCalled();
+  });
+  // P68: an unreadable grant store never yields a score, whether the operator's own coverage read or the shared
+  // mutation gate's read is the one that fails.
+  it('does not score when a grant read fails, before the durable queue runs', async () => {
+    const own = fixture();
+    own.grants.mockRejectedValue(new Error('connection terminated'));
+    await expect(own.service.score(own.command(), user)).rejects.toThrow('connection terminated');
+    expect(own.queue).not.toHaveBeenCalled();
+
+    const shared = fixture();
+    shared.gate.mockRejectedValue(new ServiceUnavailableException('Grant scope could not be verified; try again'));
+    await expect(shared.service.score(shared.command(), user)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(shared.queue).not.toHaveBeenCalled();
   });
   it('refuses an independent mutation authorization denial', async () => {
     const { service, gate, dto } = fixture();

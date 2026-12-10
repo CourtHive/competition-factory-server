@@ -45,7 +45,7 @@ const record = {
   ],
 };
 
-function build({ grants = [] }: { grants?: any[] } = {}) {
+function build({ grants = [], grantReadError }: { grants?: any[]; grantReadError?: Error } = {}) {
   const tournamentStorageService: any = {
     fetchTournamentRecords: vi.fn(async () => ({ tournamentRecords: { [TID]: record } })),
     fetchTournamentUpdatedAt: vi.fn(async ({ tournamentId }: { tournamentId: string }) =>
@@ -56,7 +56,9 @@ function build({ grants = [] }: { grants?: any[] } = {}) {
   };
   const gate = new MutationAuthorizationService(
     { getProvider: vi.fn().mockResolvedValue({ providerConfigCaps: {}, providerConfigSettings: {} }) } as any,
-    { findForSubject: vi.fn().mockResolvedValue(grants) } as any,
+    {
+      findForSubject: grantReadError ? vi.fn().mockRejectedValue(grantReadError) : vi.fn().mockResolvedValue(grants),
+    } as any,
     tournamentStorageService,
     { getAssignedRoles: vi.fn().mockResolvedValue(new Map()) } as any,
   );
@@ -156,6 +158,19 @@ describe('POST /factory/score — ENFORCE_SCORE_ROUTE_AUTHORIZATION=false grace 
   afterEach(() => {
     flags.scoreRouteEnforced = true;
     vi.restoreAllMocks();
+  });
+
+  // P68: grace mode logs a refusal and scores anyway. A grant store that cannot be read is not a refusal to log: the
+  // gate throws, so even here the score never reaches the engine.
+  it('does not score when the grant store cannot be read, even with enforcement off', async () => {
+    flags.scoreRouteEnforced = false;
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { controller, service } = build({ grantReadError: new Error('connection terminated') });
+    const ctx = provisionerKey(OWNER);
+    await expect(controller.scoreMatchUp(scoreBody() as any, req(ctx), ctx as any)).rejects.toThrow(
+      'Grant scope could not be verified; try again',
+    );
+    expect(service.score).not.toHaveBeenCalled();
   });
 
   it('scores a caller the gate refuses, and logs who and where', async () => {

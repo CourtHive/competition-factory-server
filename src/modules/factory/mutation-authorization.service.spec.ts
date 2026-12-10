@@ -5,6 +5,7 @@ import {
   grantCoversMethod,
 } from './mutation-authorization.service';
 import { CREATED_BY_USER_ID } from './helpers/checkTournamentAccess';
+import { ServiceUnavailableException } from '@nestjs/common';
 
 // Scoping must be ON for the per-tournament gate to have anything to say.
 vi.mock('src/common/constants/feature-flags', () => ({
@@ -561,16 +562,51 @@ describe('MutationAuthorizationService.gate — scoped grants', () => {
     expect(denial).toBeNull();
   });
 
-  it('falls through when grant storage is unavailable rather than denying everything', async () => {
-    const { service, grantStorage } = build({ assignmentRole: 'DIRECTOR' });
-    grantStorage.findForSubject.mockRejectedValueOnce(new Error('no such table'));
+  it('a successful read with no grant rows leaves the ordinary checks to decide', async () => {
+    const { service, grantStorage } = build({ assignmentRole: 'DIRECTOR', grants: [] });
     const denial = await service.gate({
       userContext: director,
       tournamentIds: [TID],
       requestedMethods: ['setMatchUpStatus'],
       methods: score('centre-match'),
     });
+    expect(grantStorage.findForSubject).toHaveBeenCalledExactlyOnceWith(director.userId, TID);
     expect(denial).toBeNull();
+  });
+
+  // P68: the gate used to return null here, which ran a scoped grantee unrestricted while the grant store failed.
+  it('refuses with 503 when grant storage cannot be read, rather than running the mutation unscoped', async () => {
+    const { service, grantStorage } = build({ assignmentRole: 'DIRECTOR' });
+    grantStorage.findForSubject.mockRejectedValueOnce(new Error('connection terminated'));
+    const gate = service.gate({
+      userContext: director,
+      tournamentIds: [TID],
+      requestedMethods: ['setMatchUpStatus'],
+      methods: score('centre-match'),
+    });
+    await expect(gate).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(gate).rejects.toThrow('Grant scope could not be verified; try again');
+  });
+
+  it('refuses the official scoring catalogue when the per-tournament grant read fails', async () => {
+    const { service, grantStorage, assignmentsService } = build();
+    const scorer = { ...director, providerRoles: { [PROVIDER]: 'DIRECTOR' } };
+    const wide = [
+      {
+        grantId: 'g1',
+        tournamentId: TID,
+        userId: scorer.userId,
+        providerId: PROVIDER,
+        scope: {},
+        capability: 'canEnterScores',
+      },
+    ];
+    assignmentsService.readAssignedRoles.mockResolvedValue(new Map([[TID, 'DIRECTOR']]));
+    grantStorage.findForCatalogue.mockResolvedValue(wide);
+    grantStorage.findForSubject.mockRejectedValueOnce(new Error('connection terminated'));
+    await expect(service.scoringCatalogue(PROVIDER, scorer as any, [TID])).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
   });
 });
 
