@@ -1,5 +1,21 @@
 # Changelog
 
+## [5.0.0](https://github.com/CourtHive/competition-factory-server/compare/v4.22.0...v5.0.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* migrate to competition-factory 8.0.0 ([#1349](https://github.com/CourtHive/competition-factory-server/issues/1349))
+
+### Features
+
+* migrate to competition-factory 8.0.0 ([#1349](https://github.com/CourtHive/competition-factory-server/issues/1349)) ([2280196](https://github.com/CourtHive/competition-factory-server/commit/2280196d6329f57e549de865332b07fa61d572e2))
+
+
+### Bug Fixes
+
+* **factory:** keep simulation commands behind the test-data opt-in ([#1359](https://github.com/CourtHive/competition-factory-server/issues/1359)) ([17ed423](https://github.com/CourtHive/competition-factory-server/commit/17ed423aa96528da716362a9cdfc1d20c45faa80))
+
 ## [4.22.0](https://github.com/CourtHive/competition-factory-server/compare/v4.21.2...v4.22.0) (2026-11-28)
 
 
