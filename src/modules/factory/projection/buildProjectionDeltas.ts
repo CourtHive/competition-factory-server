@@ -1,4 +1,4 @@
-import { participantConstants, readModel } from 'tods-competition-factory';
+import { participantConstants, readModel } from 'competition-factory';
 
 import { ProjectionDelta } from 'src/storage/interfaces/projection-outbox-storage.interface';
 
@@ -582,7 +582,8 @@ function orderOfPlayDeltas(g: Grouped, records: Record<string, any>): Projection
   for (const tournamentId of g.orderOfPlay) {
     const record = records?.[tournamentId];
     if (!record) continue;
-    const oop = getTournamentPublishStatus({ tournamentRecord: record })?.orderOfPlay;
+    const status = getTournamentPublishStatus({ tournamentRecord: record });
+    const oop = status && 'orderOfPlay' in status ? status.orderOfPlay : undefined;
     if (oop?.published) {
       const row = orderOfPlayRow(tournamentId, oop);
       deltas.push(upsert(tournamentId, TABLE_ORDER_OF_PLAY, { tournament_id: tournamentId }, row, 'orderOfPlay'));
@@ -600,7 +601,8 @@ function participantPublishDeltas(g: Grouped, records: Record<string, any>): Pro
   for (const tournamentId of g.participantPublish) {
     const record = records?.[tournamentId];
     if (!record) continue;
-    const participants = getTournamentPublishStatus({ tournamentRecord: record })?.participants;
+    const status = getTournamentPublishStatus({ tournamentRecord: record });
+    const participants = status && 'participants' in status ? status.participants : undefined;
     if (participants?.published) {
       const row = participantPublishRow(tournamentId, participants);
       deltas.push(

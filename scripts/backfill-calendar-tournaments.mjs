@@ -43,7 +43,7 @@
  * that still prints what it dropped.
  */
 
-import { queryGovernor } from 'tods-competition-factory';
+import { queryGovernor } from 'competition-factory';
 import pg from 'pg';
 
 const args = process.argv.slice(2);

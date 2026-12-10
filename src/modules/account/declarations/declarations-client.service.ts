@@ -28,7 +28,7 @@ export interface PairStatus {
  * A participant's identity in ANOTHER organisation's system, as it arrives on a
  * registration. Structurally mirrors the factory's `UnifiedParticipantID`.
  *
- * Declared here rather than imported from `tods-competition-factory` ON PURPOSE: the type
+ * Declared here rather than imported from `competition-factory` ON PURPOSE: the type
  * ships with factory #4620, which is merged but not yet released, and CI installs the
  * PUBLISHED package. Importing it now would build locally through the `link:` override and
  * fail on CI. Swap this for the factory import once the pin reaches the release carrying

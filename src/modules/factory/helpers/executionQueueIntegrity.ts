@@ -1,5 +1,5 @@
 import { drawIntegrityMode, integrityReportPayload, toIntegrityIssue } from './drawIntegrity';
-import { queryGovernor, topicConstants } from 'tods-competition-factory';
+import { queryGovernor, topicConstants } from 'competition-factory';
 import { createHash } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 

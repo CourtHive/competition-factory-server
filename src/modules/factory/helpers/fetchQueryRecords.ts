@@ -1,4 +1,4 @@
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 // constants and types
 import type { ITournamentStorage, PhysicalFootprintRequest } from 'src/storage/interfaces/tournament-storage.interface';

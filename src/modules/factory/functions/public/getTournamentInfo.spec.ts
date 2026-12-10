@@ -1,7 +1,7 @@
 import { generateTournamentRecord } from '../../../../services/fileSystem/generateTournamentRecord';
 import { removeTournamentRecords } from '../../../../services/fileSystem/removeTournamentRecords';
-import { publishingGovernor } from 'tods-competition-factory';
 import fileStorage from '../../../../services/fileSystem';
+import { publishingGovernor } from 'competition-factory';
 import { getTournamentInfo } from './getTournamentInfo';
 import 'dotenv/config';
 

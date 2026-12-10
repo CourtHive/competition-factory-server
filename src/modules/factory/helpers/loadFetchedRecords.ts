@@ -1,5 +1,5 @@
-import { factoryConstants } from 'tods-competition-factory';
 import asyncGlobalState from '../engines/asyncGlobalState';
+import { factoryConstants } from 'competition-factory';
 
 /**
  * Hand the fetched records to this request's engine state without copying them.

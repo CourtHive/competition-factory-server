@@ -1,7 +1,7 @@
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { ShardBodyCache } from './shardBodyCache';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 
 vi.mock('./physicalFootprintReader', () => ({
   readPhysicalFootprint: vi.fn(async () => ({ kind: 'fallback', reason: 'unsupported-footprint' })),

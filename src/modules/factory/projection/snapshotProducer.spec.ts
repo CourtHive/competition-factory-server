@@ -1,4 +1,4 @@
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 
 import { SnapshotProjectionService } from './snapshot-projection.service';
 import { drainSnapshotRequests } from './snapshotProducer';

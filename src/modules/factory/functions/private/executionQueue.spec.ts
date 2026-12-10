@@ -1,8 +1,8 @@
 import { generateTournamentRecord } from '../../../../services/fileSystem/generateTournamentRecord';
 import { removeTournamentRecords } from '../../../../services/fileSystem/removeTournamentRecords';
 import { testTournamentId } from '../../../../common/constants/test';
-import { factoryConstants } from 'tods-competition-factory';
 import fileStorage from '../../../../services/fileSystem';
+import { factoryConstants } from 'competition-factory';
 
 const tournamentId = testTournamentId(__filename);
 import { executionQueue } from './executionQueue';

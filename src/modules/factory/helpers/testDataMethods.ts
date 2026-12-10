@@ -1,4 +1,4 @@
-import { governors } from 'tods-competition-factory';
+import { governors } from 'competition-factory';
 
 /**
  * The factory's mock and simulation methods never run through `executionQueue` on a live record.

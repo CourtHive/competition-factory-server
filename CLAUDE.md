@@ -28,7 +28,7 @@ back-merge (`main` → `dev`) after each release. Judge local branches by PR **s
 
 ## Project Overview
 
-NestJS 11 backend for the CourtHive tournament management platform. Provides a REST API, WebSocket gateway (Socket.IO), and Postgres storage. All tournament mutations flow through `tods-competition-factory` with per-tournament locking and per-request async state isolation.
+NestJS 11 backend for the CourtHive tournament management platform. Provides a REST API, WebSocket gateway (Socket.IO), and Postgres storage. All tournament mutations flow through `competition-factory` with per-tournament locking and per-request async state isolation.
 
 ## Commands
 
@@ -61,7 +61,7 @@ Requires Redis running for cache. Postgres is the only storage backend (configur
 
 - **StorageModule** (global) -- Postgres-backed storage
 - **MessagingModule** -- WebSocket gateway (`/tmx` namespace), handles `executionQueue` messages
-- **FactoryModule** -- wraps `tods-competition-factory` engine calls
+- **FactoryModule** -- wraps `competition-factory` engine calls
 - **AuthModule** -- JWT-based authentication
 - **UsersModule** -- user management
 - **ProvidersModule** -- multi-tenant provider support

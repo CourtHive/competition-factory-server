@@ -1,4 +1,4 @@
-import { topicConstants } from 'tods-competition-factory';
+import { topicConstants } from 'competition-factory';
 import { TournamentBroadcastService } from '../messaging/broadcast/tournament-broadcast.service';
 import { MutationAuthorizationService } from './mutation-authorization.service';
 import { FactoryController } from './factory.controller';

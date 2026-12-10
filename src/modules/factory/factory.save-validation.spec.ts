@@ -4,7 +4,7 @@ import { SnapshotProjectionService } from './projection/snapshot-projection.serv
 import { MutationServicesService } from '../mutation-services/mutation-services.service';
 import { FactoryService } from './factory.service';
 import { SUPER_ADMIN } from 'src/common/constants/roles';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 
 const SUPER_ADMIN_USER = { roles: [SUPER_ADMIN], email: 'sa@test.com', userId: 'u-1' };
 

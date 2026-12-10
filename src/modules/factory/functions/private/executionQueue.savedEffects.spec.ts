@@ -1,4 +1,4 @@
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { executionQueue } from './executionQueue';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
