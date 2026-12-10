@@ -186,8 +186,8 @@ importers:
   .:
     dependencies:
       competition-factory:
-        specifier: 8.0.0
-        version: 8.0.0
+        specifier: 8.0.1
+        version: 8.0.1
       dotenv:
         specifier: ^18.0.0
         version: 18.0.10
@@ -573,8 +573,8 @@ packages:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
 
-  competition-factory@8.0.0:
-    resolution: {integrity: sha512-ETHnhjwmctnQj/wv/8RlDYyZSq8Z/2PN4HToUjEeXGRxoj5Xst60cwL3I8QDBode2drErDDBmA2JSEvxGXj+Iw==}
+  competition-factory@8.0.1:
+    resolution: {integrity: sha512-xptIqn7lzGwCqzJkq6n41pneki1c4HD7FFikGdq1OoRaTGfNwmDanwnd7RJirPLTtgfmsXvUTr4vOuJpDc17RA==}
     engines: {node: '>=24'}
 
   content-disposition@2.0.1:
@@ -1381,7 +1381,7 @@ snapshots:
 
   chai@6.3.0: {}
 
-  competition-factory@8.0.0: {}
+  competition-factory@8.0.1: {}
 
   content-disposition@2.0.1: {}
 
