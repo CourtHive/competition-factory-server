@@ -587,7 +587,6 @@ describe('MutationAuthorizationService.gate — scoped grants', () => {
     await expect(gate).rejects.toBeInstanceOf(ServiceUnavailableException);
     await expect(gate).rejects.toThrow('Grant scope could not be verified; try again');
   });
-
 });
 
 describe('grantCoversMethod', () => {
