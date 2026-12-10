@@ -1,5 +1,5 @@
-import type { Tournament, TournamentRecords } from 'tods-competition-factory';
-import { factoryConstants, globalState } from 'tods-competition-factory';
+import type { Tournament, TournamentRecords } from 'competition-factory';
+import { factoryConstants, globalState } from 'competition-factory';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 // `capturedClock` is declared locally so this compiles against a factory that predates it; the
@@ -402,10 +402,15 @@ function setNoticeBuffer(notices: any[]) {
   getInstanceState().notices = [...notices];
 }
 
+// Deletes only the notices with this key, and only of this topic when one is given; without a topic, every notice
+// with the key. The earlier filter kept `(!topic || notice.topic === topic) && notice.key !== key`, which also
+// discarded every notice of any OTHER topic whenever a topic was passed. Factory 8.0 passes a topic when it purges
+// the in-context notices of deleted matchUps, so that filter dropped the DELETED_MATCHUP_IDS and audit notices of
+// the same mutation. Mirrors the factory's own providers (syncGlobalState and the async example).
 function deleteNotice({ key, topic }) {
   const instanceState = getInstanceState();
   instanceState.notices = instanceState.notices.filter(
-    (notice) => (!topic || notice.topic === topic) && notice.key !== key,
+    (notice) => !((!topic || notice.topic === topic) && notice.key === key),
   );
 }
 

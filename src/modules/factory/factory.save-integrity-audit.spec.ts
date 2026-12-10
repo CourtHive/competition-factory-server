@@ -1,4 +1,4 @@
-import { factoryConstants, mocksEngine } from 'tods-competition-factory';
+import { factoryConstants, mocksEngine } from 'competition-factory';
 import { Logger } from '@nestjs/common';
 
 import { resetDrawIntegrityMemory, snapshotSavedDraws } from './helpers/executionQueueIntegrity';

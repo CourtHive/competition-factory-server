@@ -1,7 +1,8 @@
+import { defined } from '../../../tests/helpers/defined';
 import { loadFetchedRecords } from './loadFetchedRecords';
 import { Logger } from '@nestjs/common';
 import asyncGlobalState from '../engines/asyncGlobalState';
-import { asyncEngine, mocksEngine, tournamentEngine } from 'tods-competition-factory';
+import { asyncEngine, mocksEngine, tournamentEngine, type Tournament } from 'competition-factory';
 
 import {
   captureShardShadow,
@@ -77,55 +78,37 @@ describe('shard shadow', () => {
     expect(sampleShardShadow([tournamentId, 'other'], methods)).toBe(false);
   });
 
-  // the pipeline is the factory's, process-wide: executionQueue plans with the one the mutation engine runs, and the
-  // shadow engine runs that same one, so the spec sets it for both
-  it.each(['v1', 'v2'] as const)(
-    'a draw-bounded score entry gives the same draw on the partial record: match (%s)',
-    async (outcomePipeline) => {
-      tournamentEngine.outcomePipeline(outcomePipeline);
-      try {
-        const { tournamentRecord, tournamentId, drawId, methods } = scoreFirstMatchUp();
-        const plan = await planShardShadow({
-          methods,
-          tournamentIds: [tournamentId],
-          tournamentRecords: { [tournamentId]: tournamentRecord },
-          outcomePipeline,
-        });
-        // The partial record carries exactly the participants the footprint declares: v1 resolves a TEAM line's sides
-        // against every participant (`participants`); v2 against those the draw references (`drawParticipants`, since
-        // factory 7.42.0; none before). Asserting the declared shard, not a count, keeps this true across that change.
-        const shards: string[] = plan?.footprint?.shards ?? [];
-        const drawParticipantIds = tournamentRecord.events
-          .flatMap((e: any) => e.drawDefinitions ?? [])
-          .find((d: any) => d.drawId === drawId)
-          .entries.map((entry: any) => entry.participantId);
-        let expected: string[] = [];
-        if (shards.includes('participants')) expected = tournamentRecord.participants.map((p: any) => p.participantId);
-        else if (shards.includes('drawParticipants')) expected = drawParticipantIds;
-        expect(outcomePipeline === 'v1' ? shards.includes('participants') : !shards.includes('participants')).toBe(
-          true,
-        );
-        const loaded = (plan?.partialRecord.participants ?? []).map((p: any) => p.participantId);
-        expect([...loaded].sort()).toEqual([...expected].sort());
-        expect(loaded.length).toBeLessThan(outcomePipeline === 'v1' ? Infinity : tournamentRecord.participants.length);
-        expect(plan?.partialRecord.events.flatMap((e: any) => e.drawDefinitions).map((d: any) => d.drawId)).toEqual([
-          drawId,
-        ]);
+  it('a draw-bounded score entry reads the draw participants and matches the complete record', async () => {
+    const { tournamentRecord, tournamentId, drawId, methods } = scoreFirstMatchUp();
+    const plan = await planShardShadow({
+      methods,
+      tournamentIds: [tournamentId],
+      tournamentRecords: { [tournamentId]: tournamentRecord },
+    });
+    expect(plan?.footprint.shards).toContain('drawParticipants');
+    expect(plan?.footprint.shards).not.toContain('participants');
+    const draw = defined(
+      tournamentRecord.events
+        ?.flatMap((event) => event.drawDefinitions ?? [])
+        .find((definition) => definition.drawId === drawId),
+      'scored draw',
+    );
+    const drawParticipantIds = defined(draw.entries, 'draw entries').map((entry) => entry.participantId);
+    const partial: Tournament = defined(plan, 'shadow plan').partialRecord;
+    const loaded = defined(partial.participants, 'loaded participants').map((p) => p.participantId);
+    expect([...loaded].sort()).toEqual([...drawParticipantIds].sort());
+    expect(loaded.length).toBeLessThan(defined(tournamentRecord.participants).length);
+    expect(
+      partial.events?.flatMap((event) => event.drawDefinitions ?? []).map((definition) => definition.drawId),
+    ).toEqual([drawId]);
 
-        // the mutation itself, on the whole record, as executionQueue runs it
-        tournamentEngine.setState(tournamentRecord);
-        let result: any = tournamentEngine.executionQueue(methods);
-        expect(result.success).toBe(true);
-        result = tournamentEngine.getTournament();
-        const batch = captureShardShadow(plan, { [tournamentId]: result.tournamentRecord });
-        expect(Object.keys(batch?.savedDraws ?? {})).toEqual([drawId]);
+    tournamentEngine.setState(tournamentRecord);
+    expect(tournamentEngine.executionQueue(methods)).toMatchObject({ success: true });
+    const batch = captureShardShadow(plan, { [tournamentId]: tournamentEngine.getTournament().tournamentRecord });
+    expect(Object.keys(batch?.savedDraws ?? {})).toEqual([drawId]);
 
-        expect(await runShardShadow(batch!)).toBe('match');
-      } finally {
-        tournamentEngine.outcomePipeline('v1');
-      }
-    },
-  );
+    expect(await runShardShadow(defined(batch))).toBe('match');
+  });
 
   it.each([false, true])(
     'matches the JSONB score shape held by the mutation engine (stored null: %s)',

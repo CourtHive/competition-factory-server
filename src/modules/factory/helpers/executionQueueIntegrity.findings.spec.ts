@@ -1,4 +1,4 @@
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { Logger } from '@nestjs/common';
 import {
   drawIntegrityScanStats,

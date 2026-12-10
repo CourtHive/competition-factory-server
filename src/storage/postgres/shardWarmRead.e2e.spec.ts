@@ -3,7 +3,7 @@ import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { measureShardCache } from './shardCacheObservation';
 import { commandTransaction } from './commandTransaction';
-import { tools } from 'tods-competition-factory';
+import { tools } from 'competition-factory';
 import { recordRevision } from './recordRevision';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -185,7 +185,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
         request: {
           footprint: tools.getMutationFootprint({
             methods: [{ method: 'setMatchUpStatus', params: { drawId: 'b' } }],
-            outcomePipeline: 'v2',
           }),
         },
         includesSiblings: false,
@@ -346,7 +345,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       const scoring = {
         footprint: tools.getMutationFootprint({
           methods: [{ method: 'setMatchUpStatus', params: { drawId: 'b' } }],
-          outcomePipeline: 'v2',
         }),
       };
       const result = await observed(pool, read, scoring);

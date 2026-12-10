@@ -1,4 +1,4 @@
-import { asyncEngine, globalState, governors, mocksEngine } from 'tods-competition-factory';
+import { asyncEngine, globalState, governors, mocksEngine } from 'competition-factory';
 
 import { getMutationEngine } from './getMutationEngine';
 import asyncGlobalState from './asyncGlobalState';

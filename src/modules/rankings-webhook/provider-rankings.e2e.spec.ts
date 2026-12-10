@@ -1,10 +1,10 @@
 import { createServer, type Server } from 'http';
 import { AddressInfo } from 'net';
 
-import { mocksEngine } from 'tods-competition-factory';
 import { AppModule } from 'src/modules/app/app.module';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { mocksEngine } from 'competition-factory';
 import request from 'supertest';
 
 import { PROVIDER_STORAGE, type IProviderStorage } from 'src/storage/interfaces';
@@ -39,7 +39,11 @@ describe('provider rankings recompute (e2e)', () => {
     });
     tournamentRecord.startDate = '2026-07-10';
     tournamentRecord.endDate = '2026-07-12';
-    tournamentRecord.parentOrganisation = { organisationId: PROVIDER_ID };
+    tournamentRecord.parentOrganisation = {
+      organisationId: PROVIDER_ID,
+      organisationName: PROVIDER_ID,
+      organisationAbbreviation: PROVIDER_ID,
+    };
     return tournamentRecord;
   }
 

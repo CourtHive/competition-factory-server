@@ -11,7 +11,7 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import { publicTournamentChannel, tournamentChannel } from '../realtime/channels';
 import { ProjectorService } from 'src/modules/projectors/projector.service';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { topicConstants, tools } from 'tods-competition-factory';
+import { topicConstants, tools } from 'competition-factory';
 
 import type { RealtimeChannel, RealtimePresence, RealtimePublisher } from '../realtime/realtime.types';
 

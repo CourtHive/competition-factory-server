@@ -2,7 +2,7 @@ import { attachedParticipantPolicy, resolvePublicParticipantPolicy } from './fun
 import { readStoredDrawIds, scheduleDrawIntegrityScan, snapshotSavedDraws } from './helpers/executionQueueIntegrity';
 import { BadRequestException, ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
 import { SnapshotProjectionService, snapshotMode } from './projection/snapshot-projection.service';
-import { askEngine, factoryConstants, queryGovernor, readModel } from 'tods-competition-factory';
+import { askEngine, factoryConstants, queryGovernor, readModel } from 'competition-factory';
 import { checkEngineError, rejectedRequestSummary } from '../../common/errors/engineError';
 import { MutationServicesService } from '../mutation-services/mutation-services.service';
 import { attachProviderPrivacyOnCreate } from './helpers/attachProviderPrivacyOnCreate';
@@ -14,6 +14,7 @@ import { TournamentStorageService } from 'src/storage/tournament-storage.service
 import { allTournamentMatchUps } from './functions/private/allTournamentMatchUps';
 import type { TournamentInfoResult } from './functions/public/getTournamentInfo';
 import { selectPrivacyApplyTargets } from './helpers/selectPrivacyApplyTargets';
+import type { StructureDataResult } from './functions/public/getStructureData';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
 import { executionQueue as eq } from './functions/private/executionQueue';
 import { runDurableCommand } from 'src/storage/postgres/commandReceipts';
@@ -839,7 +840,7 @@ export class FactoryService {
     tournamentId: string;
     structureId: string;
     drawId: string;
-  }) {
+  }): Promise<StructureDataResult> {
     return await publicQueries.getStructureData(
       { tournamentId, structureId, drawId },
       this.tournamentStorage,

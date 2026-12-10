@@ -1,4 +1,4 @@
-import * as factory from 'tods-competition-factory';
+import * as factory from 'competition-factory';
 
 import { generateTournamentRecord } from 'src/modules/factory/helpers/generateTournamentRecord';
 import { attachSanctionedPolicies, pinnedPolicyValue, storeActivatedTournament } from './sanctioning-activation';

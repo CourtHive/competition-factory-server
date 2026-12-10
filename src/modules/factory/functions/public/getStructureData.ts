@@ -1,5 +1,5 @@
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { queryGovernor, Tournament } from 'tods-competition-factory';
+import { queryGovernor, Tournament } from 'competition-factory';
 
 import { findEventForDraw, resolvePublicParticipantPolicy } from './participantPrivacyPolicy';
 import type { ITournamentStorage, IProviderStorage } from 'src/storage/interfaces';
@@ -18,7 +18,17 @@ import type { ITournamentStorage, IProviderStorage } from 'src/storage/interface
  * Privacy policy and participant profile are identical to the event and draw routes by construction:
  * a public reader must not see more through a narrower route.
  */
-export async function getStructureData(params: any, storage: ITournamentStorage, providerStorage?: IProviderStorage) {
+/** named for the declaration emit (TS2883 under published resolution), as `DrawDataResult` */
+export type StructureDataResult =
+  | { error: string }
+  | Awaited<ReturnType<ITournamentStorage['findTournamentRecord']>>
+  | ReturnType<typeof queryGovernor.getStructureData>;
+
+export async function getStructureData(
+  params: any,
+  storage: ITournamentStorage,
+  providerStorage?: IProviderStorage,
+): Promise<StructureDataResult> {
   if (!params?.tournamentId) return { error: 'MISSING_TOURNAMENT_ID' };
   if (!params?.drawId) return { error: 'MISSING_DRAW_ID' };
   if (!params?.structureId) return { error: 'MISSING_STRUCTURE_ID' };

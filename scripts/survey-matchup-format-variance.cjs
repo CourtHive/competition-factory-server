@@ -12,7 +12,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { drawsGovernor } = require('tods-competition-factory');
+const { drawsGovernor } = require('competition-factory');
 
 function emptyProvider(name) {
   return {

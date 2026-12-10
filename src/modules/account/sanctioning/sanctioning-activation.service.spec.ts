@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { sanctioningEngine } from 'tods-competition-factory';
+import { sanctioningEngine } from 'competition-factory';
 
 import { SanctioningActivationService } from './sanctioning-activation.service';
 

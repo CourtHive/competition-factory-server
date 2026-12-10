@@ -23,7 +23,7 @@
  * Requires STORAGE_PROVIDER=postgres + Redis (same as provisioner.e2e).
  */
 import { AppModule } from 'src/modules/app/app.module';
-import { mocksEngine } from 'tods-competition-factory';
+import { mocksEngine } from 'competition-factory';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
@@ -343,7 +343,11 @@ d('Provisioner / mismatched X-Provider-Id', () => {
 
   it('E1. a provisioner /factory/save that CREATES a tournament writes the ownership row', async () => {
     const { tournamentRecord } = mocksEngine.generateTournamentRecord({ drawProfiles: [{ drawSize: 4 }] });
-    tournamentRecord.parentOrganisation = { organisationId: bobocaId };
+    tournamentRecord.parentOrganisation = {
+      organisationId: bobocaId,
+      organisationName: bobocaId,
+      organisationAbbreviation: bobocaId,
+    };
     const tid = tournamentRecord.tournamentId;
     savedTournamentId = tid;
     createdTournamentIds.push(tid);

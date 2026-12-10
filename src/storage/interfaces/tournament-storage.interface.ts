@@ -1,4 +1,4 @@
-import type { Tournament, tools } from 'tods-competition-factory';
+import type { Tournament, tools } from 'competition-factory';
 
 export const TOURNAMENT_STORAGE = Symbol('TOURNAMENT_STORAGE');
 
@@ -17,7 +17,7 @@ export interface TournamentMetadata {
   serverUpdatedAt: string;
 }
 
-type Footprint = ReturnType<typeof tools.getMutationFootprint>;
+type Footprint = Parameters<typeof tools.reduceRecordToFootprint>[0]['footprint'];
 export interface PhysicalFootprintRequest {
   tournamentId: string;
   footprint: Footprint;
