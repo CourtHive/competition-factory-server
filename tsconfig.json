@@ -1,13 +1,13 @@
 {
   "compilerOptions": {
     "lib": ["ESNext.Array", "ES2017"],
-    // node20, not commonjs: the build still emits CommonJS (package.json has no "type": "module"), but
-    // imports now resolve as Node 20+ resolves them. That models what Node actually loads: @nestjs/* 12 is
-    // ESM-only and is reached through require(esm), and competition-factory's `require` condition gives
-    // its .d.cts declarations only (under "commonjs" both .d.mts and .d.cts resolved, two copies of
-    // every factory type, and the declaration emit failed TS2883 on inferred factory types).
-    // A dynamic import() stays a real import().
-    "module": "node20",
+    // nodenext: imports resolve as current Node (26) resolves them. The build still emits CommonJS
+    // (package.json has no "type": "module"). This models what Node actually loads: @nestjs/* 12 is ESM-only
+    // and is reached through require(esm), and competition-factory's `require` condition gives its .d.cts
+    // declarations only (under "commonjs" both .d.mts and .d.cts resolved, two copies of every factory type,
+    // and the declaration emit failed TS2883 on inferred factory types). A dynamic import() stays a real
+    // import(). The rules follow the TypeScript version, so a TypeScript upgrade is checked by the build.
+    "module": "nodenext",
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
