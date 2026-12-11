@@ -126,7 +126,7 @@ d('Provisioner / mismatched X-Provider-Id', () => {
         }
       }
 
-      const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+      const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
       const providerStorage: any = app.get(PROVIDER_STORAGE);
       for (const pid of [bobocaId, ionId]) {
         try {
@@ -182,7 +182,7 @@ d('Provisioner / mismatched X-Provider-Id', () => {
       expect(res.body?.tournamentRecord).toBeUndefined();
     } finally {
       if (otherProviderId) {
-        const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+        const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
         const providerStorage: any = app.get(PROVIDER_STORAGE);
         try {
           await providerStorage.removeProvider(otherProviderId);
@@ -282,7 +282,7 @@ d('Provisioner / mismatched X-Provider-Id', () => {
     // newTournamentRecord). Each row binds tournamentId →
     // (provisionerId, providerId), where providerId reflects what
     // X-Provider-Id was at create time.
-    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces');
+    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces/index.js');
     const tps: any = app.get(TOURNAMENT_PROVISIONER_STORAGE);
     const rows: Array<{ tid: string; row: any }> = [];
     for (const tid of createdTournamentIds) {
@@ -359,19 +359,19 @@ d('Provisioner / mismatched X-Provider-Id', () => {
       .send({ tournamentRecord })
       .expect(200);
 
-    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces');
+    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces/index.js');
     const row = await app.get<any>(TOURNAMENT_PROVISIONER_STORAGE).getByTournament(tid);
     expect(row).toMatchObject({ tournamentId: tid, provisionerId, providerId: bobocaId });
   });
 
   it('E2. public branding resolves for a tournament with NO ownership row (P36)', async () => {
-    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces');
-    const { PG_POOL } = await import('src/storage/postgres/postgres.config');
+    const { TOURNAMENT_PROVISIONER_STORAGE } = await import('src/storage/interfaces/index.js');
+    const { PG_POOL } = await import('src/storage/postgres/postgres.config.js');
     const pool: any = app.get(PG_POOL);
     await pool.query('DELETE FROM tournament_provisioner WHERE tournament_id = $1', [savedTournamentId]);
     expect(await app.get<any>(TOURNAMENT_PROVISIONER_STORAGE).getByTournament(savedTournamentId)).toBeNull();
 
-    const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+    const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
     await app.get<any>(PROVIDER_STORAGE).updateProviderCaps(bobocaId, { branding: { appName: 'E2E Boca' } });
 
     const res = await request(app.getHttpServer())

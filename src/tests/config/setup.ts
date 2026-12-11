@@ -17,8 +17,8 @@ import { assertTestDatabase } from './testDatabaseGuard';
 async function applyMigrations() {
   if (process.env.STORAGE_PROVIDER !== 'postgres') return;
 
-  const { MigrationRunnerService } = await import('src/storage/postgres/migration-runner.service');
-  const { getPostgresConfig } = await import('src/storage/postgres/postgres.config');
+  const { MigrationRunnerService } = await import('src/storage/postgres/migration-runner.service.js');
+  const { getPostgresConfig } = await import('src/storage/postgres/postgres.config.js');
   const { Pool } = await import('pg');
 
   const pool = new Pool(getPostgresConfig());

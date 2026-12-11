@@ -88,7 +88,7 @@ d('Provisioner E2E', () => {
       // Provider rows survive provisioner cascade by design — clean directly.
       if (providerId) {
         try {
-          const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+          const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
           const providerStorage = app.get(PROVIDER_STORAGE);
           await providerStorage.removeProvider(providerId);
         } catch (err) {
@@ -99,7 +99,7 @@ d('Provisioner E2E', () => {
       // SSO user — created via /provisioner/users, never cascade-removed.
       if (ssoUserEmail) {
         try {
-          const { USER_STORAGE } = await import('src/storage/interfaces');
+          const { USER_STORAGE } = await import('src/storage/interfaces/index.js');
           const userStorage = app.get(USER_STORAGE);
           await userStorage.remove(ssoUserEmail);
         } catch (err) {
@@ -418,7 +418,7 @@ d('Provisioner E2E', () => {
         .delete(`/admin/provisioners/${otherProvisionerId}`)
         .set('Authorization', `Bearer ${adminToken}`);
       if (otherProviderId) {
-        const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+        const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
         await app.get(PROVIDER_STORAGE).removeProvider(otherProviderId);
       }
     }
