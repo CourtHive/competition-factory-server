@@ -180,7 +180,12 @@ export async function executionQueue(
             // this request, so the stored record already is the rollback; an in-memory snapshot would only copy every
             // loaded record inside the lock. The refusal is reported as rolled back (refusedAsRolledBack), because
             // nothing of it was stored.
-            const innerResult = refusedAsRolledBack(await mutationEngine.executionQueue(methods));
+            // THE ENGINE RUNS ON A COPY (P69). It keeps some objects it is given (`addDrawDefinition` stores the
+            // caller's drawDefinition), so later writes in the queue land in them. Everything after this reads
+            // `methods` as sent — the audit row, `appliedMethods`, the broadcast to other desks, the mirror — and a
+            // desk replaying the written-into params refuses them. Copied here, after resolveMatchUpReferences and
+            // the operator stamping, whose additions are meant to travel.
+            const innerResult = refusedAsRolledBack(await mutationEngine.executionQueue(structuredClone(methods)));
             // When the saved rows were written, and when they had been written before this mutation (read
             // inside the lock, so nothing came between). The ack and the broadcast carry both: a client that
             // was current at `previousServerUpdatedAt` and applies this mutation is current at
