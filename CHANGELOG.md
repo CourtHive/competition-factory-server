@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.3](https://github.com/CourtHive/competition-factory-server/compare/v5.0.2...v5.0.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **storage:** answer no grants for a subject that cannot hold one ([#1375](https://github.com/CourtHive/competition-factory-server/issues/1375)) ([9642e1c](https://github.com/CourtHive/competition-factory-server/commit/9642e1c9c15e00990fb2f7ed5b91e09d18bc3e56))
+
 ## [5.0.2](https://github.com/CourtHive/competition-factory-server/compare/v5.0.1...v5.0.2) (2026-12-11)
 
 
