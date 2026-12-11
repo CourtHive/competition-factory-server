@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.0.1](https://github.com/CourtHive/competition-factory-server/compare/v5.0.0...v5.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **authorization:** refuse a mutation when grant scope cannot be read ([#1366](https://github.com/CourtHive/competition-factory-server/issues/1366)) ([3d9a8d8](https://github.com/CourtHive/competition-factory-server/commit/3d9a8d8350f67d64457c5e1f114931a45201f4b1))
+* **deps:** update competition-factory to 8.0.1 ([#1367](https://github.com/CourtHive/competition-factory-server/issues/1367)) ([15cc8fd](https://github.com/CourtHive/competition-factory-server/commit/15cc8fd8ac067c10379fbea00e45f765b6ad6a4d))
+
 ## [5.0.0](https://github.com/CourtHive/competition-factory-server/compare/v4.22.0...v5.0.0) (2026-12-10)
 
 
