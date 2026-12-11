@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.4](https://github.com/CourtHive/competition-factory-server/compare/v5.0.3...v5.0.4) (2026-12-11)
+
+
+### Documentation
+
+* **public-live:** the standard path's format can be INTENNSE ([#1380](https://github.com/CourtHive/competition-factory-server/issues/1380)) ([6041cd7](https://github.com/CourtHive/competition-factory-server/commit/6041cd71e2f813527add0f1a65f5bde672706fd7))
+
 ## [5.0.3](https://github.com/CourtHive/competition-factory-server/compare/v5.0.2...v5.0.3) (2026-12-11)
 
 
