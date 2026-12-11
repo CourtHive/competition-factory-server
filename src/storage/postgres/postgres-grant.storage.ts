@@ -2,6 +2,7 @@ import { commandClient } from './commandTransaction';
 import { Inject, Injectable } from '@nestjs/common';
 
 import type { IGrantStorage, TournamentGrantRow } from '../interfaces/grant-storage.interface';
+import { isUuid } from 'src/modules/factory/helpers/grantValidation';
 import { PG_POOL } from './postgres.config';
 
 const COLUMNS = `grant_id, tournament_id, user_id, provider_id, capability, scope, not_before, not_after, granted_by, granted_at`;
@@ -25,7 +26,11 @@ function toRow(row: any): TournamentGrantRow {
 export class PostgresGrantStorage implements IGrantStorage {
   constructor(@Inject(PG_POOL) private readonly pool: any) {}
 
+  // `user_id` is a UUID referencing users(user_id), so only a real user can hold a grant. A synthetic subject (a
+  // provider or provisioner API key, `provisioner:…`) has none; asking Postgres anyway raises a uuid cast error,
+  // which the mutation gate must treat as an unverifiable read and refuse (P68). Answer "no grants" without asking.
   async findForSubject(userId: string, tournamentId: string): Promise<TournamentGrantRow[]> {
+    if (!isUuid(userId)) return [];
     const result = await (commandClient(this.pool) ?? this.pool).query(
       `SELECT ${COLUMNS} FROM tournament_grants WHERE user_id = $1 AND tournament_id = $2`,
       [userId, tournamentId],
@@ -34,6 +39,7 @@ export class PostgresGrantStorage implements IGrantStorage {
   }
 
   async findForCatalogue(userId: string, providerId: string, tournamentIds: string[]): Promise<TournamentGrantRow[]> {
+    if (!isUuid(userId)) return [];
     const result = await (commandClient(this.pool) ?? this.pool).query(
       `SELECT ${COLUMNS} FROM tournament_grants
        WHERE user_id = $1 AND provider_id = $2 AND tournament_id = ANY($3::text[])`,
