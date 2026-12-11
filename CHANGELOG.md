@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.2](https://github.com/CourtHive/competition-factory-server/compare/v5.0.1...v5.0.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **executionQueue:** run the engine on a copy of the methods (P69) ([#1371](https://github.com/CourtHive/competition-factory-server/issues/1371)) ([82b5e26](https://github.com/CourtHive/competition-factory-server/commit/82b5e26af5285303f6cc2d2d2640bf202e029653))
+
 ## [5.0.1](https://github.com/CourtHive/competition-factory-server/compare/v5.0.0...v5.0.1) (2026-12-10)
 
 
