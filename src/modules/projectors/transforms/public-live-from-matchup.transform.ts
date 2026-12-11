@@ -19,7 +19,8 @@ import { PublicLiveFormat, PublicLivePayload, PublicLiveSide, PublicLiveStatus }
  * Notable differences from the bolt-history transform:
  *
  * - `format` is `'STANDARD'` (sport-specific subtypes can be added later
- *   if specific renderers want them)
+ *   if specific renderers want them), except for a matchUpFormat carrying
+ *   INTENNSE's `XA-S:T` segment, which is `'INTENNSE'` (see `deriveFormat`)
  * - `intennseBolt` is always undefined
  * - `gameScore` (current game points within the current set) is NOT
  *   derivable from a stored tournamentRecord matchUp — that requires a
