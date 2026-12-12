@@ -4,19 +4,12 @@ import { queryGovernor, Tournament } from 'competition-factory';
 import { resolvePublicParticipantPolicy } from './participantPrivacyPolicy';
 import type { ITournamentStorage, IProviderStorage } from 'src/storage/interfaces';
 
-// The inferred return type reaches HydratedParticipant, which competition-factory does not export, so
-// declaration emit cannot name it (TS2883). Each branch is named here through exported symbols instead.
-export type EventDataResult =
-  | { error: string }
-  | Awaited<ReturnType<ITournamentStorage['findTournamentRecord']>>
-  | ReturnType<typeof queryGovernor.getEventData>;
-
 export async function getEventData(
   params: any,
   storage: ITournamentStorage,
   providerStorage?: IProviderStorage,
   route: 'publicEvent' | 'warmEvent' = 'publicEvent',
-): Promise<EventDataResult> {
+) {
   if (!params.tournamentId) return { error: 'MISSING_TOURNAMENT_ID' };
   const findResult = await storage.findTournamentRecord({ tournamentId: params.tournamentId });
   if (findResult.error) return findResult;

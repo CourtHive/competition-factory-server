@@ -18,7 +18,5 @@ askEngine.importMethods(methods, undefined, undefined, true);
 // imported the mutation engine.
 globalState.setStateProvider(asyncGlobalState);
 
-// Annotated because the inferred type, FactoryEngine, is not exported by competition-factory, so declaration
-// emit cannot name it (TS2883). `typeof askEngine` names it through the exported value.
-export const queryEngine: typeof askEngine = askEngine;
+export const queryEngine = askEngine;
 export default queryEngine;
