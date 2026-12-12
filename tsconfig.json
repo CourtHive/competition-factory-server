@@ -1,7 +1,13 @@
 {
   "compilerOptions": {
     "lib": ["ESNext.Array", "ES2017"],
-    "module": "commonjs",
+    // nodenext: imports resolve as current Node (26) resolves them. The build still emits CommonJS
+    // (package.json has no "type": "module"). This models what Node actually loads: @nestjs/* 12 is ESM-only
+    // and is reached through require(esm), and competition-factory's `require` condition gives its .d.cts
+    // declarations only (under "commonjs" both .d.mts and .d.cts resolved, two copies of every factory type,
+    // and the declaration emit failed TS2883 on inferred factory types). A dynamic import() stays a real
+    // import(). The rules follow the TypeScript version, so a TypeScript upgrade is checked by the build.
+    "module": "nodenext",
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
@@ -35,9 +41,8 @@
   // factory.service and getEventData. It also checked audit-worker/src/__tests__,
   // which audit-worker's own tsconfig deliberately excludes. Excluded here the
   // same way admin-client and e2e are; audit-worker owns its own type check.
-  // vitest.config.mts / vitest.unit.config.mts are ESM tooling configs that use
-  // import.meta, which this tsconfig's "module": "commonjs" cannot represent. Vitest
-  // type-checks them itself when it loads them.
+  // vitest.config.mts / vitest.unit.config.mts are ESM tooling configs, not server code;
+  // Vitest type-checks them itself when it loads them.
   "exclude": [
     "node_modules",
     "dist",

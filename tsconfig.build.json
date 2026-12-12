@@ -1,8 +1,7 @@
 {
   "extends": "./tsconfig.json",
   // Mirrors tsconfig.json's exclude and adds the build-only entries. The vitest configs
-  // are ESM tooling using import.meta, which "module": "commonjs" cannot represent — they
-  // are excluded in tsconfig.json for the same reason, and both lists must carry them.
+  // are ESM tooling, not server code; both lists must carry them.
   "exclude": [
     "node_modules",
     "dist",

@@ -12,7 +12,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "competition-factory": "8.1.0",
+    "competition-factory": "8.1.1",
     "dotenv": "^18.0.0",
     "express": "^5.1.0",
     "pg": "^8.16.0"

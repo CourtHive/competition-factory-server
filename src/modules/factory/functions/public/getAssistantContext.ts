@@ -15,17 +15,7 @@ export type AssistantContext = {
   };
 };
 
-/** named for the declaration emit (TS2883 under published resolution), as `EventDataResult` */
-export type AssistantContextResult =
-  | { error: string }
-  | Awaited<ReturnType<ITournamentStorage['findTournamentRecord']>>
-  | ReturnType<typeof queryGovernor.getTournamentInfo>
-  | (typeof SUCCESS & { assistantContext: AssistantContext });
-
-export async function getAssistantContext(
-  { tournamentId }: { tournamentId: string },
-  storage: ITournamentStorage,
-): Promise<AssistantContextResult> {
+export async function getAssistantContext({ tournamentId }: { tournamentId: string }, storage: ITournamentStorage) {
   if (!tournamentId) return { error: 'MISSING_TOURNAMENT_ID' };
   const findResult = await storage.findTournamentRecord({ tournamentId });
   if (findResult.error) return findResult;
