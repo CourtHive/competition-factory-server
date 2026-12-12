@@ -95,27 +95,32 @@ export async function fetchPartialForMutation({
   const read = storage.readerForTournament?.(tournamentId);
   if (!read) return undefined;
 
+  const names = methods.map(({ method }) => method).join(',');
   let footprint: Footprint;
   try {
     footprint = tools.getMutationFootprint({ methods });
   } catch {
     stats.unsupported += 1;
+    writeEvidence(`unsupported ${tournamentId} ${names} footprint-threw`);
     return undefined;
   }
   if (!footprint || footprint.tournament || footprint.wholeRecordMethods?.length) {
     stats.wholeRecord += 1;
+    writeEvidence(`whole ${tournamentId} ${names}`);
     return undefined;
   }
   const request = withRoster(footprint);
   const drawEventIds = drawEventBindings(methods);
   if (!request || !drawEventIds) {
     stats.unsupported += 1;
+    writeEvidence(`unsupported ${tournamentId} ${names} ${request ? 'draw-in-two-events' : 'no-draw'}`);
     return undefined;
   }
 
   const result: PhysicalFootprintRead = await read({ footprint: request, drawEventIds, authoritative: true });
   if (result.kind === 'fallback' || !result.loadedFootprint.shards.includes('participants')) {
     stats.fallback += 1;
+    writeEvidence(`fallback ${tournamentId} ${names} ${result.kind === 'fallback' ? result.reason : 'no-roster'}`);
     return undefined;
   }
   stats.partial += 1;
@@ -135,17 +140,22 @@ export async function fetchPartialForMutation({
 
 /**
  * Test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
- * `refused` or `failed`, then the tournamentId), so a whole-stack run can show that partial mutations happened and
- * that none was refused: a green run proves nothing if every mutation quietly took the whole-record path. Ignored
- * under NODE_ENV=production.
+ * `refused` or `failed`, then the tournamentId), and one per mutation that took the whole-record path instead and
+ * why (`whole`, `unsupported` or `fallback`, the tournamentId, the methods, the reason), so a whole-stack run can show
+ * that partial mutations happened, none was refused, and what kept the rest whole: a green run proves nothing if every
+ * mutation quietly took the whole-record path. Ignored under NODE_ENV=production.
  */
 export function recordPartialSaveEvidence(
   tournamentId: string,
   saved: FootprintSaveResult,
   env: Record<string, string | undefined> = process.env,
 ) {
+  const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
+  writeEvidence(`${outcome} ${tournamentId}`, env);
+}
+
+function writeEvidence(line: string, env: Record<string, string | undefined> = process.env) {
   const file = env.CFS_TEST_PARTIAL_MUTATION_LOG;
   if (!file || env.NODE_ENV === 'production') return;
-  const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
-  appendFileSync(file, `${outcome} ${tournamentId}\n`);
+  appendFileSync(file, `${line}\n`);
 }
