@@ -1,7 +1,9 @@
 import { tools } from 'competition-factory';
+import { appendFileSync } from 'node:fs';
 
 import type {
   FootprintSaveBasis,
+  FootprintSaveResult,
   ITournamentStorage,
   PhysicalFootprintRead,
   PhysicalFootprintRequest,
@@ -129,4 +131,21 @@ export async function fetchPartialForMutation({
       loadedFootprint: result.loadedFootprint,
     },
   };
+}
+
+/**
+ * Test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
+ * `refused` or `failed`, then the tournamentId), so a whole-stack run can show that partial mutations happened and
+ * that none was refused: a green run proves nothing if every mutation quietly took the whole-record path. Ignored
+ * under NODE_ENV=production.
+ */
+export function recordPartialSaveEvidence(
+  tournamentId: string,
+  saved: FootprintSaveResult,
+  env: Record<string, string | undefined> = process.env,
+) {
+  const file = env.CFS_TEST_PARTIAL_MUTATION_LOG;
+  if (!file || env.NODE_ENV === 'production') return;
+  const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
+  appendFileSync(file, `${outcome} ${tournamentId}\n`);
 }

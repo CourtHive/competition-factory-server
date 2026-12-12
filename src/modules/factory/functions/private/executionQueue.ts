@@ -3,7 +3,7 @@ import { observeQueueRead } from 'src/modules/telemetry/footprintLocalityQueue';
 import { loadFetchedRecords } from '../../helpers/loadFetchedRecords';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { scheduleDrawIntegrityScan, snapshotTouchedDraws } from '../../helpers/executionQueueIntegrity';
-import { fetchPartialForMutation } from '../../helpers/executionQueuePartial';
+import { fetchPartialForMutation, recordPartialSaveEvidence } from '../../helpers/executionQueuePartial';
 import {
   captureShardShadow,
   physicalShadowTransaction,
@@ -471,6 +471,7 @@ async function saveMutated(
     });
   const { tournamentId, basis } = partial;
   const saved = await storage.saveTournamentFootprint({ tournamentRecord: records?.[tournamentId], basis });
+  recordPartialSaveEvidence(tournamentId, saved);
   if (!saved.success) return saved;
   return {
     success: true,

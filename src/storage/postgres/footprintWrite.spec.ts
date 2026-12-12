@@ -14,7 +14,7 @@ function partial(): any {
     ],
   };
 }
-const basis = () => ({
+const basis = (): any => ({
   parentRevision: '1/2',
   drawLocations: { d2: { eventId: 'e2', eventOrd: 1, ord: 3 } },
   eventIds: ['e1', 'e2'],

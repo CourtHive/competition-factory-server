@@ -281,6 +281,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
           shards: ['shell', 'draw', 'drawParticipants'],
           drawIds: [drawId],
           eventIds: [],
+          wholeRecordMethods: [],
         },
         authoritative: true,
       });
