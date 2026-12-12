@@ -443,7 +443,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       record.participants.push({ ...lastPlayer, participantName: 'restored-player' });
       await update(record);
       const restored = await observed(pool, read);
-      expectTransferred(restored.wire, record, ['restored-draw', record.participants[0].participantName, 'restored-player']);
+      expectTransferred(restored.wire, record, [
+        'restored-draw',
+        record.participants[0].participantName,
+        'restored-player',
+      ]);
       expect(restored.tournamentRecord).toEqual(record);
       // A complete roster is required for the entries in draw a; a participants row without p cannot serve them.
       await peer.query('UPDATE tournament_rosters SET participants = participants - 0 WHERE tournament_id=$1', [

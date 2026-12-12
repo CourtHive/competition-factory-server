@@ -80,11 +80,7 @@ it('parses privately for each use and isolates the stored locator from caller mu
   for (const where of [shell, roster]) cache.put('t', where, '1', doc);
   const a = fresh(cache);
   const b = fresh(cache);
-  for (const get of [
-    (x: typeof a) => x.shell!,
-    (x: typeof a) => x.draws.get('0/0')!,
-    (x: typeof a) => x.roster!,
-  ]) {
+  for (const get of [(x: typeof a) => x.shell!, (x: typeof a) => x.draws.get('0/0')!, (x: typeof a) => x.roster!]) {
     const changed = get(a).parse<Document>();
     changed.value.names.splice(0);
     expect(get(a).parse<Document>()).toEqual(JSON.parse(doc));

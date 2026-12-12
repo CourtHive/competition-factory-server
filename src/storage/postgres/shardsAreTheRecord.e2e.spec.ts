@@ -263,9 +263,18 @@ d('shards are the record (real Postgres)', () => {
     });
 
     it.each([
-      ['the shell', "UPDATE tournament_shells SET shell = shell || '{\"tournamentName\": \"tampered\"}' WHERE tournament_id = $1"],
-      ['the participants row', "UPDATE tournament_rosters SET participants = participants - 0 WHERE tournament_id = $1"],
-      ['a draw', 'UPDATE draw_definitions SET draw = draw || \'{"drawName": "tampered"}\' WHERE tournament_id = $1 AND ord = 0'],
+      [
+        'the shell',
+        'UPDATE tournament_shells SET shell = shell || \'{"tournamentName": "tampered"}\' WHERE tournament_id = $1',
+      ],
+      [
+        'the participants row',
+        'UPDATE tournament_rosters SET participants = participants - 0 WHERE tournament_id = $1',
+      ],
+      [
+        'a draw',
+        'UPDATE draw_definitions SET draw = draw || \'{"drawName": "tampered"}\' WHERE tournament_id = $1 AND ord = 0',
+      ],
     ])('the drift view finds %s disagreeing with a dual-write record', async (_, tamper) => {
       const dual = generate();
       await save(dual);
@@ -282,8 +291,14 @@ d('shards are the record (real Postgres)', () => {
     it.each([
       ['no shell', 'DELETE FROM tournament_shells WHERE tournament_id = $1'],
       ['no participants row', 'DELETE FROM tournament_rosters WHERE tournament_id = $1'],
-      ['a draw under the wrong event', "UPDATE draw_definitions SET event_id = 'elsewhere' WHERE tournament_id = $1 AND ord = 0"],
-      ['a draw whose JSON names another draw', "UPDATE draw_definitions SET draw = draw || '{\"drawId\": \"other\"}' WHERE tournament_id = $1 AND ord = 0"],
+      [
+        'a draw under the wrong event',
+        "UPDATE draw_definitions SET event_id = 'elsewhere' WHERE tournament_id = $1 AND ord = 0",
+      ],
+      [
+        'a draw whose JSON names another draw',
+        'UPDATE draw_definitions SET draw = draw || \'{"drawId": "other"}\' WHERE tournament_id = $1 AND ord = 0',
+      ],
     ])('the drift view finds a tournament whose shards are its record with %s', async (_, tamper) => {
       const authoritative = generate();
       await save(authoritative);

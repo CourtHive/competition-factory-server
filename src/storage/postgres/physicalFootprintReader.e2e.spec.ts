@@ -279,8 +279,14 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
     ],
     ['DELETE FROM tournament_rosters WHERE tournament_id=$1', 'participants row missing'],
     ["UPDATE tournament_rosters SET participants='{}' WHERE tournament_id=$1", 'participants row not an array'],
-    ["UPDATE tournament_rosters SET participants='[]' WHERE tournament_id=$1", 'draw entry references a missing participant'],
-    ["UPDATE tournament_rosters SET participants=jsonb_set(participants,'{1}','{}') WHERE tournament_id=$1", 'participant identity'],
+    [
+      "UPDATE tournament_rosters SET participants='[]' WHERE tournament_id=$1",
+      'draw entry references a missing participant',
+    ],
+    [
+      "UPDATE tournament_rosters SET participants=jsonb_set(participants,'{1}','{}') WHERE tournament_id=$1",
+      'participant identity',
+    ],
     [
       "UPDATE tournament_rosters SET participants=jsonb_set(participants,'{0,participantId}','\"p\"') WHERE tournament_id=$1",
       'ambiguous participant',

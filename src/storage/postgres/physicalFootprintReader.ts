@@ -129,7 +129,15 @@ function selectParts(scope: Scope, mode: ReadMode = 'plain', authoritative = fal
       ? conditionalShell
       : 's.shell';
   const rosterColumns =
-    scope === 'draw' ? (conditional ? noRoster : 'NULL AS roster') : cold ? coldRoster : conditional ? conditionalRoster : `${roster} AS roster`;
+    scope === 'draw'
+      ? conditional
+        ? noRoster
+        : 'NULL AS roster'
+      : cold
+        ? coldRoster
+        : conditional
+          ? conditionalRoster
+          : `${roster} AS roster`;
   const collections = `parts.draws${cold ? ', parts.draw_bodies' : ''}, ${rosterColumns}`;
   const drawColumns = cold
     ? `draw, CASE WHEN revisions.active THEN selected.cache_revision END AS token, ${event ? siblingAmbiguity : 'false AS ambiguous'}`

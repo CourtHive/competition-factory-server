@@ -35,8 +35,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
         [id],
       )
     ).rows;
-  const legacyVersions = (id: string) =>
-    versions(id, "SELECT 'p' || ord, cache_revision FROM tournament_participants");
+  const legacyVersions = (id: string) => versions(id, "SELECT 'p' || ord, cache_revision FROM tournament_participants");
   const heaps = async () =>
     (
       await db.query(

@@ -89,8 +89,7 @@ export function footprintRowsPayload(
   const whole = footprintWritePayload(tournamentRecord, basis);
   if ('refused' in whole) return whole;
 
-  if (!scope || scope.full)
-    return { ...whole, fullReason: scope?.fullReason ?? 'not narrowed' };
+  if (!scope || scope.full) return { ...whole, fullReason: scope?.fullReason ?? 'not narrowed' };
 
   const draws = scope.allDraws ? whole.draws : whole.draws.filter((row) => scope.drawIds.has(row.draw_id));
   const participants = scope.wholeRoster || scope.participantIds.size ? whole.participants : null;

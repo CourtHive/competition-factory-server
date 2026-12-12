@@ -31,7 +31,7 @@ it('no source rebuilds a tournament record from its shards, or names the per-par
 });
 
 it('detects a reference when one is present', () => {
-  expect(FORBIDDEN.test("SELECT tournament_document(tournament_id, data) FROM tournaments")).toBe(true);
+  expect(FORBIDDEN.test('SELECT tournament_document(tournament_id, data) FROM tournaments')).toBe(true);
   expect(FORBIDDEN.test('SELECT * FROM tournament_participants')).toBe(true);
   expect(FORBIDDEN.test('SELECT tournament_shell(tournament_id, data)')).toBe(false);
 });
