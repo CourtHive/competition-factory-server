@@ -1,0 +1,161 @@
+import { tools } from 'competition-factory';
+import { appendFileSync } from 'node:fs';
+
+import type {
+  FootprintSaveBasis,
+  FootprintSaveResult,
+  ITournamentStorage,
+  PhysicalFootprintRead,
+  PhysicalFootprintRequest,
+} from 'src/storage/interfaces/tournament-storage.interface';
+
+/**
+ * PARTIAL SHARD MUTATIONS — a mutation on a sharded tournament loads only the part of the record its footprint names,
+ * and saves only that part back (Mentat planning/CFS_RECORD_SHARDING_EXPLORATION.md §9, slices 2–3 as one change).
+ *
+ *   CFS_PARTIAL_SHARD_MUTATIONS=true   on; off by default, and inert without it.
+ *
+ * Only for a tournament the server has a physical reader for (CFS_PHYSICAL_FOOTPRINT_READS and
+ * CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS) whose shards are its record (068). Any other tournament, a mutation whose
+ * factory footprint needs the whole record, a footprint the reader cannot serve, or any fallback the read reports,
+ * loads and saves the whole record exactly as before.
+ *
+ * The read always includes the whole roster, even where the footprint asks only for draws: the save rewrites the
+ * roster and rebuilds the participation index from it, and the projection hydrates matchUps with participants. The
+ * engine is told what was loaded (`loadedFootprint`), so a method that reaches beyond it is refused rather than run
+ * against missing data.
+ */
+
+type Footprint = PhysicalFootprintRequest['footprint'];
+
+export interface PartialFetch {
+  tournamentId: string;
+  tournamentRecords: Record<string, any>;
+  serverUpdatedAt: Record<string, string>;
+  basis: FootprintSaveBasis;
+}
+
+const stats = {
+  partial: 0,
+  wholeRecord: 0,
+  unsupported: 0,
+  fallback: 0,
+};
+
+export function partialShardMutationStats() {
+  return { ...stats };
+}
+
+export function resetPartialShardMutationStats() {
+  for (const key of Object.keys(stats)) stats[key] = 0;
+}
+
+export function partialShardMutationsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.CFS_PARTIAL_SHARD_MUTATIONS === 'true';
+}
+
+const DRAW_SHARDS = new Set(['shell', 'draw', 'participants', 'drawParticipants']);
+
+/** The footprint the read asks for: the factory's, with the whole roster added. Undefined when it cannot be served. */
+export function withRoster(footprint: Footprint): Footprint | undefined {
+  const { shards, drawIds, eventIds } = footprint;
+  if (!drawIds?.length) return undefined;
+  if (!eventIds?.length && shards.every((shard) => DRAW_SHARDS.has(shard)))
+    return { ...footprint, shards: ['shell', 'draw', 'drawParticipants'] };
+  // one event's draws: the reader's eventDraws scope loads that event's draws and the roster
+  return footprint;
+}
+
+/** Each method's drawId → eventId, as sent. Undefined when two methods disagree about a draw's event. */
+function drawEventBindings(methods: any[]): Record<string, string> | undefined {
+  const bindings: Record<string, string> = {};
+  for (const { params } of methods) {
+    if (!params?.drawId || !params.eventId) continue;
+    if (bindings[params.drawId] && bindings[params.drawId] !== params.eventId) return undefined;
+    bindings[params.drawId] = params.eventId;
+  }
+  return bindings;
+}
+
+/**
+ * Inside the lock, in place of the whole-record fetch. Undefined means: fetch the whole record. `methods` must be
+ * final (references resolved from match_up_index), since the footprint is planned from them before anything is read.
+ */
+export async function fetchPartialForMutation({
+  methods,
+  tournamentIds,
+  storage,
+}: {
+  methods: any[];
+  tournamentIds: string[];
+  storage: Pick<ITournamentStorage, 'readerForTournament'>;
+}): Promise<PartialFetch | undefined> {
+  if (!partialShardMutationsEnabled() || tournamentIds.length !== 1 || !methods?.length) return undefined;
+  const [tournamentId] = tournamentIds;
+  const read = storage.readerForTournament?.(tournamentId);
+  if (!read) return undefined;
+
+  const names = methods.map(({ method }) => method).join(',');
+  let footprint: Footprint;
+  try {
+    footprint = tools.getMutationFootprint({ methods });
+  } catch {
+    stats.unsupported += 1;
+    writeEvidence(`unsupported ${tournamentId} ${names} footprint-threw`);
+    return undefined;
+  }
+  if (!footprint || footprint.tournament || footprint.wholeRecordMethods?.length) {
+    stats.wholeRecord += 1;
+    writeEvidence(`whole ${tournamentId} ${names}`);
+    return undefined;
+  }
+  const request = withRoster(footprint);
+  const drawEventIds = drawEventBindings(methods);
+  if (!request || !drawEventIds) {
+    stats.unsupported += 1;
+    writeEvidence(`unsupported ${tournamentId} ${names} ${request ? 'draw-in-two-events' : 'no-draw'}`);
+    return undefined;
+  }
+
+  const result: PhysicalFootprintRead = await read({ footprint: request, drawEventIds, authoritative: true });
+  if (result.kind === 'fallback' || !result.loadedFootprint.shards.includes('participants')) {
+    stats.fallback += 1;
+    writeEvidence(`fallback ${tournamentId} ${names} ${result.kind === 'fallback' ? result.reason : 'no-roster'}`);
+    return undefined;
+  }
+  stats.partial += 1;
+  const tournamentRecord: any = result.tournamentRecord;
+  return {
+    tournamentId,
+    tournamentRecords: { [tournamentId]: tournamentRecord },
+    serverUpdatedAt: { [tournamentId]: result.previousServerUpdatedAt },
+    basis: {
+      parentRevision: result.parentRevision,
+      drawLocations: result.drawLocations,
+      eventIds: (tournamentRecord.events ?? []).map((event: any) => event.eventId),
+      loadedFootprint: result.loadedFootprint,
+    },
+  };
+}
+
+/**
+ * Test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
+ * `refused` or `failed`, then the tournamentId), and one per mutation that took the whole-record path instead and
+ * why (`whole`, `unsupported` or `fallback`, the tournamentId, the methods, the reason), so a whole-stack run can show
+ * that partial mutations happened, none was refused, and what kept the rest whole: a green run proves nothing if every
+ * mutation quietly took the whole-record path. Ignored under NODE_ENV=production.
+ */
+export function recordPartialSaveEvidence(
+  tournamentId: string,
+  saved: FootprintSaveResult,
+  env: Record<string, string | undefined> = process.env,
+) {
+  const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
+  writeEvidence(`${outcome} ${tournamentId}`, env);
+}
+
+function writeEvidence(line: string, env: Record<string, string | undefined> = process.env) {
+  const file = env.CFS_TEST_PARTIAL_MUTATION_LOG;
+  if (!file || env.NODE_ENV === 'production') return;
+  appendFileSync(file, `${line}\n`);
+}

@@ -23,6 +23,18 @@ export interface PhysicalFootprintRequest {
   footprint: Footprint;
   /** Supply explicit bindings from the directives. Factory aggregate footprints retain ID sets only. */
   drawEventIds?: Readonly<Record<string, string>>;
+  /**
+   * For a read a mutation will save back (`saveTournamentFootprint`): only a tournament whose shards are its record
+   * (068: `data` NULL) is read, and never from the shared body cache. Anything else falls back.
+   */
+  authoritative?: boolean;
+}
+
+/** Where a loaded draw's row is: its event's position in the shell, and its own position in that event. */
+export interface DrawLocation {
+  eventId: string;
+  eventOrd: number;
+  ord: number;
 }
 
 export type PhysicalFootprintRead =
@@ -33,8 +45,32 @@ export type PhysicalFootprintRead =
       /** Internal CAS operand from the same snapshot as the shards. Never pass a partial record to a whole-record save. */
       parentRevision: string;
       previousServerUpdatedAt: string;
+      /** By drawId: the row each loaded draw came from, where a partial save writes it back. */
+      drawLocations: Record<string, DrawLocation>;
     }
   | { kind: 'fallback'; reason: 'unsupported-footprint' | 'missing-shards-or-layout' | 'invalid-shards' };
+
+/** What a partial save needs from the read it follows: taken at the read, before the mutation changes the record. */
+export interface FootprintSaveBasis {
+  parentRevision: string;
+  drawLocations: Record<string, DrawLocation>;
+  /** The shell's events as read, in order: a draw row is keyed by its event's position. */
+  eventIds: string[];
+  loadedFootprint: Footprint;
+}
+
+export interface FootprintSaveResult {
+  success?: boolean;
+  error?: any;
+  /** Deposed by a newer owner: discard, do not retry (as for a whole-record save). */
+  fenced?: boolean;
+  /** Not saved, and safe to send again: the row moved since the read, or is no longer the shards' record. */
+  retryable?: boolean;
+  /** The mutated record does not fit the rows it was read from. Nothing was written. */
+  refused?: string;
+  bytes?: number;
+  serverUpdatedAt?: string;
+}
 
 export type PhysicalFootprintReader = (
   request: Omit<PhysicalFootprintRequest, 'tournamentId'>,
@@ -43,6 +79,17 @@ export type PhysicalFootprintReader = (
 export interface ITournamentStorage {
   /** Present only for an opted-in tournament. A fallback result requires a whole-record read. */
   readerForTournament?(tournamentId: string): PhysicalFootprintReader | undefined;
+
+  /**
+   * Save a tournament read partly by an authoritative `readerForTournament` read: its shell, the draws it loaded and
+   * its roster (migration 069). Fenced like a whole-record save, and refused unless the row is still at the read's
+   * revision. Never pass a partial record to `saveTournamentRecord`.
+   */
+  saveTournamentFootprint?(params: {
+    tournamentRecord: any;
+    basis: FootprintSaveBasis;
+    ownerEpoch?: number;
+  }): Promise<FootprintSaveResult>;
 
   fetchTournamentMetadata(tournamentIds: string[]): Promise<TournamentMetadata[]>;
 

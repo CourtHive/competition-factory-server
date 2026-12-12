@@ -3,6 +3,7 @@ import { observeQueueRead } from 'src/modules/telemetry/footprintLocalityQueue';
 import { loadFetchedRecords } from '../../helpers/loadFetchedRecords';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { scheduleDrawIntegrityScan, snapshotTouchedDraws } from '../../helpers/executionQueueIntegrity';
+import { fetchPartialForMutation, recordPartialSaveEvidence } from '../../helpers/executionQueuePartial';
 import {
   captureShardShadow,
   physicalShadowTransaction,
@@ -30,6 +31,7 @@ import { warmEventDataCache } from './warmEventDataCache';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
+import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
@@ -154,11 +156,15 @@ export async function executionQueue(
             const sampled = sampleShardShadow(tournamentIds, methods);
             const shadowTransaction = sampled ? physicalShadowTransaction(storage, tournamentIds[0]) : undefined;
             const assertion = payload[operatorScorePrecondition];
-            const result: any = await storage.fetchTournamentRecords(
-              assertion || shadowTransaction ? { tournamentIds, captureRevision: true } : { tournamentIds },
-            );
+            const { result, partial } = await fetchForMutation({
+              methods,
+              tournamentIds,
+              storage,
+              wholeRecord: !!assertion || sampled,
+              captureRevision: !!(assertion || shadowTransaction),
+            });
             if (result.error) return result;
-            if (footprintLocality)
+            if (footprintLocality && !partial)
               observeQueueRead(footprintLocality, tournamentIds, methods, result.tournamentRecords);
 
             await assertion?.(result.tournamentRecords);
@@ -166,7 +172,7 @@ export async function executionQueue(
 
             // After getMutationEngine(): constructing the engine resets this request's instance state.
             const mutationEngine = getMutationEngine();
-            const loaded = loadFetchedRecords(result.tournamentRecords);
+            const loaded = loadForMutation(mutationEngine, result.tournamentRecords, partial);
             if (loaded.error) return loaded;
             // Before the queue runs: it mutates the fetched records in place, and the shadow needs them as fetched.
             if (sampled)
@@ -198,13 +204,7 @@ export async function executionQueue(
             const mutatedTournamentRecords: any = asyncGlobalState.getTournamentRecords();
 
             if (innerResult.success) {
-              const updateResult: any = await storage.saveTournamentRecords({
-                tournamentRecords: mutatedTournamentRecords,
-                // This path raised factory notices, so the delta buffer below
-                // already holds the incremental projection — the facade must not
-                // re-project the whole tournament on every mutation.
-                projectionMode: 'deltas',
-              });
+              const updateResult: any = await saveMutated(storage, partial, mutatedTournamentRecords);
               if (!updateResult.success) {
                 // A fenced save is NOT a retryable persistence failure — it means
                 // this process was deposed as owner of the tournament and the
@@ -226,7 +226,10 @@ export async function executionQueue(
                   });
                   return { error: updateResult.error, fenced: true, tournamentIds };
                 }
-                return { error: 'Could not persist tournament record(s)', retryable: true };
+                // a partial save the mutated record no longer fits wrote nothing, and would be refused again
+                return updateResult.refused
+                  ? { error: updateResult.error }
+                  : { error: 'Could not persist tournament record(s)', retryable: true };
               }
 
               recordLoadProfile({
@@ -291,6 +294,9 @@ export async function executionQueue(
                       drawId,
                       inContext: true,
                     });
+                    // On a partial record a refusal must not read as a draw with no matchUps: fail the flush, which
+                    // requests a snapshot repair from the stored record.
+                    if (partial && !res?.matchUps) throw new Error(`partial record could not flatten draw ${drawId}`);
                     return res?.matchUps ?? [];
                   },
                 });
@@ -408,6 +414,70 @@ export async function executionQueue(
     }
     return { error: message, tournamentIds };
   }
+}
+
+/**
+ * The locked fetch. PARTIAL SHARD MUTATIONS (off by default; executionQueuePartial.ts): only the part of a sharded
+ * tournament the footprint names, saved back as that part by `saveMutated`. Never when the whole record is needed: an
+ * operator precondition asserts on it, and a shadow-sampled mutation compares against it.
+ */
+async function fetchForMutation({
+  methods,
+  tournamentIds,
+  storage,
+  wholeRecord,
+  captureRevision,
+}: {
+  methods: any[];
+  tournamentIds: string[];
+  storage: TournamentStorageService;
+  wholeRecord: boolean;
+  captureRevision: boolean;
+}): Promise<{ result: any; partial?: PartialFetch }> {
+  const partial = wholeRecord ? undefined : await fetchPartialForMutation({ methods, tournamentIds, storage });
+  if (partial) return { result: partial, partial };
+  const result = await storage.fetchTournamentRecords(
+    captureRevision ? { tournamentIds, captureRevision: true } : { tournamentIds },
+  );
+  return { result };
+}
+
+/**
+ * Hand the fetched records to the engine. A partial record also says what it holds, so a method that needs more is
+ * refused instead of reading what is missing; the mark is held beside this record object and goes with it.
+ */
+function loadForMutation(engine: any, tournamentRecords: Record<string, any>, partial?: PartialFetch): any {
+  const loaded = loadFetchedRecords(tournamentRecords);
+  if (loaded.error || !partial) return loaded;
+  const marked = engine.loadedFootprint(partial.basis.loadedFootprint, partial.tournamentId);
+  return marked?.success ? loaded : { error: marked?.error ?? 'Could not mark the partial record' };
+}
+
+/**
+ * Save the mutated records: whole, or only what a partial fetch loaded, in the shape `saveTournamentRecords` reports.
+ * A refused partial save (the record no longer fits the rows it was read from) wrote nothing and says so (`refused`).
+ */
+async function saveMutated(
+  storage: TournamentStorageService,
+  partial: PartialFetch | undefined,
+  records: Record<string, any>,
+): Promise<any> {
+  if (!partial)
+    return storage.saveTournamentRecords({
+      tournamentRecords: records,
+      // This path raised factory notices, so the delta buffer below already holds the incremental projection — the
+      // facade must not re-project the whole tournament on every mutation.
+      projectionMode: 'deltas',
+    });
+  const { tournamentId, basis } = partial;
+  const saved = await storage.saveTournamentFootprint({ tournamentRecord: records?.[tournamentId], basis });
+  recordPartialSaveEvidence(tournamentId, saved);
+  if (!saved.success) return saved;
+  return {
+    success: true,
+    bytes: { [tournamentId]: saved.bytes ?? 0 },
+    serverUpdatedAt: saved.serverUpdatedAt ? { [tournamentId]: saved.serverUpdatedAt } : {},
+  };
 }
 
 /**

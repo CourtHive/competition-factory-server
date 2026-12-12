@@ -25,6 +25,10 @@ describe('durable command atomic commit and recovery', () => {
     commandFingerprint: commandFingerprint({ tournamentIds: ['t1'], methods: [{ method: 'increment' }] }),
   });
   beforeAll(async () => {
+    // Its schema has no shard tables, so no tournament here can be read from shards, whatever the run's
+    // test-mode settings ask for (CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*).
+    vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'false');
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'false');
     admin = new Pool(getPostgresConfig());
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new Pool({ ...getPostgresConfig(), options: `-c search_path=${schema}` });
@@ -44,6 +48,7 @@ describe('durable command atomic commit and recovery', () => {
     await storage.saveTournamentRecord({ tournamentRecord: { tournamentId: 't1', count: 0 } });
   });
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await pool?.end();
     await admin?.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
     await admin?.end();

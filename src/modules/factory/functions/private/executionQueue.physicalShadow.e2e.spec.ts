@@ -116,6 +116,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
     vi.stubEnv('PROJECTION_OUTBOX_ENABLED', 'true');
     vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
     vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'false');
+    // the whole-record command is what this compares against, whatever the run's test-mode settings ask for
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'false');
     projectionOutbox = new PostgresProjectionOutboxStorage(pool);
     configureStorage();
     commandReceipts = new CommandReceipts(pool);

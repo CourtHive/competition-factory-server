@@ -39,6 +39,10 @@ d('storage-layout seam (real Postgres)', () => {
   let outbox: PostgresProjectionOutboxStorage;
 
   beforeAll(async () => {
+    // Its schema has no shard tables, so no tournament here can be read from shards, whatever the run's
+    // test-mode settings ask for (CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*).
+    vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'false');
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'false');
     pool = new Pool({
       host: process.env.PG_HOST || 'localhost',
       port: Number(process.env.PG_PORT) || 5432,
@@ -61,6 +65,7 @@ d('storage-layout seam (real Postgres)', () => {
   });
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await pool?.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     await pool?.end();
   });
