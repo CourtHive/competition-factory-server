@@ -94,7 +94,7 @@ d('Provisioner / user-administration loophole', () => {
         }
       }
 
-      const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+      const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
       const providerStorage: any = app.get(PROVIDER_STORAGE);
       try {
         if (providerId) await providerStorage.removeProvider(providerId);

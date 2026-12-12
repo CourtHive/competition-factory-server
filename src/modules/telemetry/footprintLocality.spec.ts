@@ -149,12 +149,12 @@ it('allocates no disabled timer and detaches the configured worker after its fin
   try {
     vi.stubEnv('FOOTPRINT_LOCALITY_ENABLED', undefined);
     vi.resetModules();
-    expect((await import('./footprintLocality')).footprintLocality).toBeUndefined();
+    expect((await import('./footprintLocality.js')).footprintLocality).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     vi.stubEnv('FOOTPRINT_LOCALITY_ENABLED', 'true');
     vi.stubEnv('FOOTPRINT_LOCALITY_WINDOW_MS', '75');
     vi.resetModules();
-    const worker = await import('./footprintLocality');
+    const worker = await import('./footprintLocality.js');
     expect(worker.footprintLocality).toBeDefined();
     expect(vi.getTimerCount()).toBe(2);
     vi.advanceTimersByTime(75);

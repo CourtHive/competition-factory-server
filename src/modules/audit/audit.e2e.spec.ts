@@ -62,7 +62,7 @@ d('Audit Trail E2E', () => {
       // doesn't prevent the other (or `app.close()`) from running.
       if (providerId) {
         try {
-          const { PROVIDER_STORAGE } = await import('src/storage/interfaces');
+          const { PROVIDER_STORAGE } = await import('src/storage/interfaces/index.js');
           const providerStorage = app.get(PROVIDER_STORAGE);
           await providerStorage.removeProvider(providerId);
         } catch (err) {
@@ -70,7 +70,7 @@ d('Audit Trail E2E', () => {
         }
 
         try {
-          const { CALENDAR_STORAGE } = await import('src/storage/interfaces');
+          const { CALENDAR_STORAGE } = await import('src/storage/interfaces/index.js');
           const calendarStorage = app.get(CALENDAR_STORAGE);
           // Migration 047: rows keyed by tournament, so clear this provider's rows by id.
           const listed = await calendarStorage.listProviderTournaments(providerId);

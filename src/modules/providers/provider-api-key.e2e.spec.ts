@@ -78,7 +78,7 @@ d('Provider API Key E2E', () => {
 
   afterAll(async () => {
     try {
-      const { PROVIDER_STORAGE, CALENDAR_STORAGE } = await import('src/storage/interfaces');
+      const { PROVIDER_STORAGE, CALENDAR_STORAGE } = await import('src/storage/interfaces/index.js');
       const providerStorage = app.get(PROVIDER_STORAGE);
       const calendarStorage = app.get(CALENDAR_STORAGE);
       for (const [pid] of [
