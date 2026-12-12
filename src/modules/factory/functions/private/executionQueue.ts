@@ -3,7 +3,6 @@ import { observeQueueRead } from 'src/modules/telemetry/footprintLocalityQueue';
 import { loadFetchedRecords } from '../../helpers/loadFetchedRecords';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { scheduleDrawIntegrityScan, snapshotTouchedDraws } from '../../helpers/executionQueueIntegrity';
-import { fetchPartialForMutation, recordPartialSaveEvidence } from '../../helpers/executionQueuePartial';
 import {
   captureShardShadow,
   physicalShadowTransaction,
@@ -11,6 +10,12 @@ import {
   sampleShardShadow,
   scheduleShardShadow,
 } from '../../helpers/executionQueueShadow';
+import {
+  fetchPartialForMutation,
+  narrowedShardWrites,
+  partialShardMutationsEnabled,
+  recordPartialSaveEvidence,
+} from '../../helpers/executionQueuePartial';
 import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
@@ -28,6 +33,7 @@ import { withTournamentLock } from 'src/services/tournamentMutex';
 import { createDeltaBuffer } from '../../projection/deltaBuffer';
 import { drawIntegrityMode } from '../../helpers/drawIntegrity';
 import { warmEventDataCache } from './warmEventDataCache';
+import { newWriteScope } from '../../helpers/writeScope';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
@@ -35,6 +41,7 @@ import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
+import type { WriteScope } from '../../helpers/writeScope';
 
 export async function executionQueue(
   payload: any,
@@ -123,6 +130,8 @@ export async function executionQueue(
       touchedDrawIds,
       deletedDrawIds,
       addedDrawIds,
+      // What the notices say changed, for a partial save that writes back only those rows (helpers/writeScope.ts).
+      writeScope: partialShardMutationsEnabled() ? newWriteScope() : undefined,
       services: {
         ...services,
         cacheManager: deferredClearCache,
@@ -204,7 +213,12 @@ export async function executionQueue(
             const mutatedTournamentRecords: any = asyncGlobalState.getTournamentRecords();
 
             if (innerResult.success) {
-              const updateResult: any = await saveMutated(storage, partial, mutatedTournamentRecords);
+              const updateResult: any = await saveMutated(
+                storage,
+                partial,
+                mutatedTournamentRecords,
+                requestContext.writeScope,
+              );
               if (!updateResult.success) {
                 // A fenced save is NOT a retryable persistence failure — it means
                 // this process was deposed as owner of the tournament and the
@@ -461,6 +475,7 @@ async function saveMutated(
   storage: TournamentStorageService,
   partial: PartialFetch | undefined,
   records: Record<string, any>,
+  scope?: WriteScope,
 ): Promise<any> {
   if (!partial)
     return storage.saveTournamentRecords({
@@ -470,7 +485,12 @@ async function saveMutated(
       projectionMode: 'deltas',
     });
   const { tournamentId, basis } = partial;
-  const saved = await storage.saveTournamentFootprint({ tournamentRecord: records?.[tournamentId], basis });
+  const saved = await storage.saveTournamentFootprint({
+    tournamentRecord: records?.[tournamentId],
+    basis,
+    scope,
+    narrowing: narrowedShardWrites(),
+  });
   recordPartialSaveEvidence(tournamentId, saved);
   if (!saved.success) return saved;
   return {

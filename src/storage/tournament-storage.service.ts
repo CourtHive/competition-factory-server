@@ -11,6 +11,8 @@ import {
 } from './interfaces/projection-outbox-storage.interface';
 import {
   TOURNAMENT_STORAGE,
+  type FootprintNarrowing,
+  type FootprintRowScope,
   type FootprintSaveBasis,
   type FootprintSaveResult,
   type ITournamentStorage,
@@ -111,11 +113,15 @@ export class TournamentStorageService {
     basis,
     ownerEpoch,
     userId,
+    scope,
+    narrowing,
   }: {
     tournamentRecord: any;
     basis: FootprintSaveBasis;
     ownerEpoch?: number;
     userId?: string;
+    scope?: FootprintRowScope;
+    narrowing?: FootprintNarrowing;
   }): Promise<FootprintSaveResult> {
     if (!this.tournamentStorage.saveTournamentFootprint) return { error: 'Partial saves are not supported' };
     // The participation index is rebuilt from the roster: a record without its whole roster must never reach it.
@@ -123,7 +129,7 @@ export class TournamentStorageService {
       return { error: 'Partial save refused: roster not loaded', refused: 'roster not loaded' };
     const refused = await this.beforeSave(tournamentRecord, userId);
     if (refused) return refused;
-    return this.tournamentStorage.saveTournamentFootprint({ tournamentRecord, basis, ownerEpoch });
+    return this.tournamentStorage.saveTournamentFootprint({ tournamentRecord, basis, ownerEpoch, scope, narrowing });
   }
 
   /** What every save does before it writes. Returns the refusal, or nothing when the record may be written. */

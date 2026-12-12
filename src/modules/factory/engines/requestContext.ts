@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { DeltaBuffer } from '../projection/projectionTypes';
+import type { WriteScope } from '../helpers/writeScope';
 
 /**
  * Request-scoped context for the factory notice subscriptions.
@@ -82,6 +83,13 @@ export type FactoryRequestContext = {
    * Absent outside `executionQueue`, where an effect runs as `afterCommandCommit` decides.
    */
   savedEffects?: Array<() => Promise<void>>;
+
+  /**
+   * The rows this request's modifying notices say it changed (helpers/writeScope.ts), recorded by the engine
+   * provider's `markModified` for every write, announced or not. Present only for a partly loaded sharded tournament
+   * whose save writes back by notice; absent, nothing is recorded.
+   */
+  writeScope?: WriteScope;
 };
 
 const asyncLocalStorage = new AsyncLocalStorage<FactoryRequestContext>();

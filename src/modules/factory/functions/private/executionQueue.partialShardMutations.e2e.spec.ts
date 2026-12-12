@@ -15,6 +15,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Pool } from 'pg';
 
+type Narrowing = 'off' | 'shadow' | 'on';
+
 /**
  * PARTIAL SHARD MUTATIONS against a REAL Postgres (migrations 068 + 069): a mutation on a tournament whose shards are
  * its record loads only the draws its footprint names (and the roster), and writes only those rows back. The proof is
@@ -60,8 +62,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
   }
   const execute = (payload: any) => executionQueue(payload, { commandReceipts, projectionOutbox }, facade);
 
-  function configure(partial: boolean) {
+  function configure(partial: boolean, narrowing: Narrowing = 'off') {
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', partial ? 'true' : 'false');
+    vi.stubEnv('CFS_NARROWED_SHARD_WRITES', narrowing);
     storage = new PostgresTournamentStorage(pool);
     facade = new TournamentStorageService(
       storage,
@@ -105,20 +108,31 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       await rows(`SELECT updated_at, cache_revision FROM draw_definitions WHERE tournament_id=$1 AND draw_id='${id}'`)
     )[0];
 
-  /** The same command, whole then partial, from the same state: what each left behind. */
-  async function bothWays(methods: () => any[]) {
+  /** The same command, whole then partial, from the same state: what each left behind, and what the save reported. */
+  async function bothWays(methods: () => any[], narrowing: Narrowing = 'off') {
     configure(false);
     await prepare();
     const wholeAck = await execute(command(methods()));
     const whole = await settled();
 
-    configure(true);
+    configure(true, narrowing);
     await prepare();
     const untouched = await drawRow(otherDrawId);
     const payload = command(methods());
     const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
+    const save = vi.spyOn(storage, 'saveTournamentFootprint');
     const partialAck = await execute(payload);
-    return { wholeAck, whole, partialAck, partial: await settled(), untouched, fetch, payload };
+    const saved: any = save.mock.results.length ? await save.mock.results[0].value : undefined;
+    return {
+      wholeAck,
+      whole,
+      partialAck,
+      partial: await settled(),
+      untouched,
+      fetch,
+      payload,
+      written: saved?.written,
+    };
   }
 
   beforeAll(async () => {
@@ -140,6 +154,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       '067-shard-cache-revisions',
       '068-shards-are-the-record',
       '069-write-tournament-footprint',
+      '070-write-tournament-rows',
     ])
       await pool.query(
         await readFile(join(__dirname, '../../../../storage/postgres/migrations', `${name}.sql`), 'utf8'),
@@ -188,14 +203,22 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
     }
   });
 
-  it.each([
+  const families: [string, () => any[]][] = [
     ['a score', () => [score()]],
     ['a schedule item', () => [schedule()]],
     ['a score and a schedule item in one queue', () => [score(), schedule()]],
-  ])(
-    '%s: the partial command leaves exactly what the whole one does, and no other draw row is written',
-    async (_, methods) => {
-      const { wholeAck, whole, partialAck, partial, untouched, fetch, payload } = await bothWays(methods);
+  ];
+  it.each(
+    (['off', 'shadow', 'on'] as const).flatMap((narrowing) =>
+      families.map(([name, methods]) => [name, narrowing, methods] as const),
+    ),
+  )(
+    '%s, narrowing %s: the partial command leaves exactly what the whole one does, and no other draw row is written',
+    async (_, narrowing, methods) => {
+      const { wholeAck, whole, partialAck, partial, untouched, fetch, payload, written } = await bothWays(
+        methods,
+        narrowing,
+      );
       expect(wholeAck).toMatchObject({ success: true, durableReceipt: true });
       expect(partialAck).toMatchObject({ success: true, durableReceipt: true });
       // it really was partial: one partial read, no whole-record fetch
@@ -205,6 +228,13 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       expect(partial).toEqual(whole);
       expect(partial.drift).toEqual([]);
       expect(whole.outbox.length).toBeGreaterThan(0);
+      // what was sent: everything loaded, unless narrowed to the one draw the notices named
+      if (narrowing === 'on')
+        expect(written).toMatchObject({ mode: 'narrowed', sent: { shell: false, draws: 1, participants: 0 } });
+      else expect(written).toMatchObject({ mode: 'full', sent: { shell: true, draws: 1, participants: 24 } });
+      // the database's account: only the one draw changed, and in shadow the notices named it
+      expect(written.changed).toEqual({ shell: false, drawIds: [drawId], participantOrds: [] });
+      if (narrowing === 'shadow') expect(written.misses).toEqual([]);
       expect(await drawRow(otherDrawId)).toEqual(untouched);
       // and the row it did load was written
       const mutated = partial.parent.data.events.flatMap((e) => e.drawDefinitions).find((d) => d.drawId === drawId);
@@ -291,6 +321,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         parentRevision: result.parentRevision,
         drawLocations: result.drawLocations,
         eventIds: record.events.map((e) => e.eventId),
+        participantIds: record.participants.map((p) => p.participantId),
         loadedFootprint: result.loadedFootprint,
       };
       return { record, basis };
@@ -385,6 +416,135 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         ]),
       ).rejects.toThrow(/events differ/);
       expect(await stored()).toEqual(before);
+    });
+
+    const scopeOf = (over: Partial<Record<string, any>> = {}) => ({
+      full: false,
+      shell: false,
+      allDraws: false,
+      drawIds: new Set<string>(),
+      wholeRoster: false,
+      participantIds: new Set<string>(),
+      ...over,
+    });
+    const storedParticipant = async (ord: number) =>
+      (await rows(`SELECT participant FROM tournament_participants WHERE tournament_id=$1 AND ord=${ord}`))[0]
+        ?.participant;
+
+    it('narrowed, writes one named participant at the position it was read from, and only that row', async () => {
+      const { record, basis } = await partialRead();
+      const ord = 5;
+      const target = record.participants[ord];
+      target.participantName = 'Renamed';
+      const before = await rows(
+        'SELECT ord, updated_at FROM tournament_participants WHERE tournament_id=$1 ORDER BY ord',
+      );
+      const saved = await storage.saveTournamentFootprint({
+        tournamentRecord: record,
+        basis,
+        narrowing: 'on',
+        scope: scopeOf({ shell: true, participantIds: new Set([target.participantId]) }),
+      });
+      expect(saved).toMatchObject({
+        success: true,
+        written: { mode: 'narrowed', sent: { shell: true, draws: 0, participants: 1 } },
+      });
+      expect(saved.written!.changed.participantOrds).toEqual([ord]);
+      expect((await storedParticipant(ord)).participantName).toBe('Renamed');
+      const after = await rows(
+        'SELECT ord, updated_at FROM tournament_participants WHERE tournament_id=$1 ORDER BY ord',
+      );
+      expect(after.filter((row, i) => row.updated_at.getTime() !== before[i].updated_at.getTime())).toEqual([
+        after[ord],
+      ]);
+    });
+
+    it('a scope too narrow loses the change when on, and shadow names exactly what it would have lost', async () => {
+      const tooNarrow = () => scopeOf({ drawIds: new Set([drawId]) });
+
+      let { record, basis } = await partialRead();
+      const original = structuredClone(record.participants[3]);
+      record.participants[3].participantName = 'Lost';
+      const on = await storage.saveTournamentFootprint({
+        tournamentRecord: record,
+        basis,
+        narrowing: 'on',
+        scope: tooNarrow(),
+      });
+      expect(on.success).toBe(true);
+      expect(await storedParticipant(3)).toEqual(original);
+
+      ({ record, basis } = await partialRead());
+      record.participants[3].participantName = 'Kept';
+      const shadow = await storage.saveTournamentFootprint({
+        tournamentRecord: record,
+        basis,
+        narrowing: 'shadow',
+        scope: tooNarrow(),
+      });
+      expect(shadow.written).toMatchObject({ mode: 'full', misses: [`participant ${original.participantId}`] });
+      expect((await storedParticipant(3)).participantName).toBe('Kept');
+    });
+
+    it('the database refuses a participant named at a position it does not hold, and writes nothing', async () => {
+      const { record, basis } = await partialRead();
+      const before = await stored();
+      await expect(
+        peer.query('SELECT * FROM write_tournament_rows($1, $2, 0, NULL, $3::jsonb, $4::jsonb, NULL)', [
+          tournamentId,
+          basis.parentRevision,
+          '[]',
+          JSON.stringify([{ ord: 1, participant: { ...record.participants[2], participantName: 'Moved' } }]),
+        ]),
+      ).rejects.toThrow(/0 of 1 participants found/);
+      expect(await stored()).toEqual(before);
+    });
+
+    it('the database refuses a whole roster whose length is not the one declared', async () => {
+      const { basis } = await partialRead();
+      await expect(
+        peer.query('SELECT * FROM write_tournament_rows($1, $2, 0, NULL, $3::jsonb, $4::jsonb, 3)', [
+          tournamentId,
+          basis.parentRevision,
+          '[]',
+          '[]',
+        ]),
+      ).rejects.toThrow(/malformed payload/);
+    });
+
+    it('a whole roster that shrank reports the deleted positions as changed', async () => {
+      const { record, basis } = await partialRead();
+      const count = record.participants.length;
+      // drop the last participant, who is in no draw entry of the loaded draw
+      const inDraw = new Set(
+        record.events
+          .flatMap((e) => e.drawDefinitions ?? [])
+          .flatMap((d) => d.entries ?? [])
+          .map((entry) => entry.participantId),
+      );
+      const ord = record.participants.findLastIndex((p) => !inDraw.has(p.participantId));
+      record.participants.splice(ord, 1);
+      const saved = await storage.saveTournamentFootprint({
+        tournamentRecord: record,
+        basis,
+        narrowing: 'on',
+        scope: scopeOf({ shell: true, wholeRoster: true }),
+      });
+      expect(saved.success).toBe(true);
+      expect(saved.written!.sent.participants).toBe(count - 1);
+      expect(saved.written!.changed.participantOrds).toContain(count - 1);
+      expect((await stored()).participants.map((p) => p.participantId)).toEqual(
+        record.participants.map((p) => p.participantId),
+      );
+    });
+
+    it('070 is idempotent', async () => {
+      await pool.query(
+        await readFile(
+          join(__dirname, '../../../../storage/postgres/migrations/070-write-tournament-rows.sql'),
+          'utf8',
+        ),
+      );
     });
 
     it('069 is idempotent', async () => {
