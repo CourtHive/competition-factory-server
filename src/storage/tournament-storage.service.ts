@@ -2,7 +2,6 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 
 import { PARTICIPATION_STORAGE, type IParticipationStorage } from './interfaces/participation-storage.interface';
 import { CREATED_BY_USER_ID, canDeleteTournament } from 'src/modules/factory/helpers/checkTournamentAccess';
-import { TOURNAMENT_STORAGE, type ITournamentStorage } from './interfaces/tournament-storage.interface';
 import { PROVIDER_STORAGE, type IProviderStorage } from './interfaces/provider-storage.interface';
 import { CALENDAR_STORAGE, type ICalendarStorage } from './interfaces/calendar-storage.interface';
 import type { UserContext } from 'src/modules/account/auth/decorators/user-context.decorator';
@@ -10,6 +9,12 @@ import {
   PROJECTION_OUTBOX_STORAGE,
   type IProjectionOutboxStorage,
 } from './interfaces/projection-outbox-storage.interface';
+import {
+  TOURNAMENT_STORAGE,
+  type FootprintSaveBasis,
+  type FootprintSaveResult,
+  type ITournamentStorage,
+} from './interfaces/tournament-storage.interface';
 
 import { toRow } from 'src/storage/postgres/calendarTournamentRow';
 import { getCalendarEntry } from 'src/helpers/getCalendarEntry';
@@ -91,6 +96,38 @@ export class TournamentStorageService {
     ownerEpoch?: number;
     userId?: string;
   }) {
+    const refused = await this.beforeSave(tournamentRecord, userId);
+    if (refused) return refused;
+    return this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch });
+  }
+
+  /**
+   * Save a tournament that a mutation loaded only part of (`readerForTournament` with `authoritative`): its shell, the
+   * draws it loaded and its roster, with the same side effects as a whole-record save. Each of them reads only what such
+   * a record holds whole — the shell (stamp, calendar row) and the roster (participation index) — never a draw.
+   */
+  async saveTournamentFootprint({
+    tournamentRecord,
+    basis,
+    ownerEpoch,
+    userId,
+  }: {
+    tournamentRecord: any;
+    basis: FootprintSaveBasis;
+    ownerEpoch?: number;
+    userId?: string;
+  }): Promise<FootprintSaveResult> {
+    if (!this.tournamentStorage.saveTournamentFootprint) return { error: 'Partial saves are not supported' };
+    // The participation index is rebuilt from the roster: a record without its whole roster must never reach it.
+    if (!basis.loadedFootprint.shards.includes('participants'))
+      return { error: 'Partial save refused: roster not loaded', refused: 'roster not loaded' };
+    const refused = await this.beforeSave(tournamentRecord, userId);
+    if (refused) return refused;
+    return this.tournamentStorage.saveTournamentFootprint({ tournamentRecord, basis, ownerEpoch });
+  }
+
+  /** What every save does before it writes. Returns the refusal, or nothing when the record may be written. */
+  private async beforeSave(tournamentRecord: any, userId?: string): Promise<{ error: string } | undefined> {
     const key = tournamentRecord?.tournamentId;
     if (!key) return { error: 'Invalid tournamentRecord' };
 
@@ -110,8 +147,7 @@ export class TournamentStorageService {
     }
 
     await this.updateParticipationIndex(tournamentRecord);
-
-    return this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch });
+    return undefined;
   }
 
   /**

@@ -134,7 +134,7 @@ const coldDraws = `SELECT json_agg(json_build_object('event_id', event_id, 'even
 
 type ReadMode = 'plain' | 'hinted' | 'cold';
 
-function selectParts(scope: Scope, mode: ReadMode = 'plain') {
+function selectParts(scope: Scope, mode: ReadMode = 'plain', authoritative = false) {
   const event = scope === 'eventDraws';
   const cold = mode === 'cold';
   const conditional = mode !== 'plain';
@@ -164,7 +164,7 @@ function selectParts(scope: Scope, mode: ReadMode = 'plain') {
                    AND ${event ? 'event_ord = ' + eventOrdinal(mode === 'hinted' ? '$7' : '$3') : 'draw_id = ANY($2::text[])'}
               ) d HAVING count(*) > 0
             ) parts${cold && scope !== 'draw' ? coldRosterJoin : ''}
-           WHERE t.tournament_id = $1
+           WHERE t.tournament_id = $1${authoritative ? ' AND t.data IS NULL' : ''}
              AND ${ACTIVE_SHARD_SYNC_SQL}${conditional ? ' AND NOT pg_catalog.pg_is_in_recovery()' : ''}`;
 }
 
@@ -246,6 +246,12 @@ function assemble(
     return { kind: 'fallback', reason: 'invalid-shards' };
   if (!installDraws(record, row.draws, request, scope) || !installRoster(record, row.roster ?? [], scope))
     return { kind: 'fallback', reason: 'invalid-shards' };
+  const drawLocations = Object.fromEntries(
+    row.draws.map(({ draw_id, event_id, event_ord, ord }) => [
+      draw_id,
+      { eventId: event_id, eventOrd: event_ord, ord },
+    ]),
+  );
   return {
     kind: 'partial',
     tournamentRecord: record,
@@ -258,6 +264,7 @@ function assemble(
     },
     parentRevision: row.parent_revision,
     previousServerUpdatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+    drawLocations,
   };
 }
 
@@ -425,7 +432,9 @@ export async function readPhysicalFootprint(
 ): Promise<PhysicalFootprintRead> {
   const scope = scopeOf(request);
   if (!scope) return { kind: 'fallback', reason: 'unsupported-footprint' };
-  if (cache?.enabled && !commandTransaction.getStore()) return conditionalRead(pool, request, scope, cache);
+  // An authoritative read is one a mutation will write back: never served from the shared cache.
+  if (cache?.enabled && !request.authoritative && !commandTransaction.getStore())
+    return conditionalRead(pool, request, scope, cache);
   const { tournamentId, footprint } = request;
   const args =
     scope === 'eventDraws'
@@ -433,6 +442,6 @@ export async function readPhysicalFootprint(
       : [tournamentId, footprint.drawIds];
   const {
     rows: [row],
-  } = await (commandClient(pool) ?? pool).query<PhysicalRow>(selectParts(scope), args);
+  } = await (commandClient(pool) ?? pool).query<PhysicalRow>(selectParts(scope, 'plain', request.authoritative), args);
   return assemble(row, request, scope);
 }

@@ -2,8 +2,11 @@ import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
 import { configuredShardBodyCache } from './shardBodyCache';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
+import { footprintWritePayload } from './footprintWrite';
 import { markRecordRevision } from './recordRevision';
 import {
+  FootprintSaveBasis,
+  FootprintSaveResult,
   ITournamentStorage,
   PhysicalFootprintReader,
   StorageLayout,
@@ -51,6 +54,9 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   private readonly fenceRejections = new Map<string, number>();
 
   private readonly physicalReaders = new Map<string, PhysicalFootprintReader>();
+  // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
+  private physicalReadersForAll = false;
+  private physicalReaderCache: ReturnType<typeof configuredShardBodyCache>;
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {
     if (process.env.CFS_PHYSICAL_FOOTPRINT_READS !== 'true') return;
@@ -58,19 +64,33 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     for (const value of (process.env.CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS ?? '').split(',')) {
       const tournamentId = value.trim();
       if (!tournamentId) continue;
-      this.physicalReaders.set(tournamentId, async (request) => {
-        const bound = { ...request, tournamentId };
-        const read = cache
-          ? await readPhysicalFootprint(this.pool, bound, cache)
-          : await readPhysicalFootprint(this.pool, bound);
-        if (read.kind === 'partial') markRecordRevision(read.tournamentRecord, tournamentId, read.parentRevision);
-        return read;
-      });
+      if (tournamentId === '*') {
+        if (process.env.NODE_ENV === 'production')
+          this.logger.error('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments');
+        else this.physicalReadersForAll = true;
+        continue;
+      }
+      this.physicalReaders.set(tournamentId, this.physicalReader(tournamentId, cache));
     }
+    if (this.physicalReadersForAll) this.physicalReaderCache = cache;
+  }
+
+  private physicalReader(tournamentId: string, cache: ReturnType<typeof configuredShardBodyCache>) {
+    const reader: PhysicalFootprintReader = async (request) => {
+      const bound = { ...request, tournamentId };
+      const read = cache
+        ? await readPhysicalFootprint(this.pool, bound, cache)
+        : await readPhysicalFootprint(this.pool, bound);
+      if (read.kind === 'partial') markRecordRevision(read.tournamentRecord, tournamentId, read.parentRevision);
+      return read;
+    };
+    return reader;
   }
 
   readerForTournament(tournamentId: string) {
-    return this.physicalReaders.get(tournamentId);
+    const reader = this.physicalReaders.get(tournamentId);
+    if (reader || !this.physicalReadersForAll || !tournamentId) return reader;
+    return this.physicalReader(tournamentId, this.physicalReaderCache);
   }
 
   async findTournamentRecord({ tournamentId }: { tournamentId: string }) {
@@ -213,6 +233,50 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     this.recordFenceRecovery(key);
     const writtenAt = result.rows?.[0]?.updated_at;
     return { ...SUCCESS, bytes: serialized.length, ...(writtenAt && { serverUpdatedAt: toIso(writtenAt) }) };
+  }
+
+  /**
+   * Save what an authoritative partial read loaded (migration 069): the shell, the loaded draws to the rows they came
+   * from, and the roster. The same `owner_epoch` fence as the whole-record save, plus the read's revision as a
+   * compare-and-swap. One statement: atomic alone, and part of the command transaction when there is one.
+   */
+  async saveTournamentFootprint({
+    tournamentRecord,
+    basis,
+    ownerEpoch = 0,
+  }: {
+    tournamentRecord: any;
+    basis: FootprintSaveBasis;
+    ownerEpoch?: number;
+  }): Promise<FootprintSaveResult> {
+    const key = tournamentRecord?.tournamentId;
+    const payload = footprintWritePayload(tournamentRecord, basis);
+    if ('refused' in payload) {
+      this.logger.error(`partial save refused for tournament ${key}: ${payload.refused}. Nothing was written.`);
+      return { error: `Partial save refused: ${payload.refused}`, refused: payload.refused };
+    }
+
+    const shell = JSON.stringify(payload.shell);
+    const draws = JSON.stringify(payload.draws);
+    const participants = payload.participants && JSON.stringify(payload.participants);
+    const {
+      rows: [row],
+    } = await (commandClient(this.pool) ?? this.pool).query(
+      'SELECT outcome, written_at FROM write_tournament_footprint($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)',
+      [key, basis.parentRevision, ownerEpoch, shell, draws, participants],
+    );
+
+    if (row?.outcome === 'fenced') return this.recordFenceRejection(key, ownerEpoch);
+    if (row?.outcome !== 'written') {
+      this.logger.warn(`partial save of tournament ${key} not written (${row?.outcome}): the row moved since the read`);
+      return { error: 'Could not persist tournament record', retryable: true };
+    }
+    this.recordFenceRecovery(key);
+    return {
+      ...SUCCESS,
+      bytes: shell.length + draws.length + (participants?.length ?? 0),
+      serverUpdatedAt: toIso(row.written_at),
+    };
   }
 
   /**
