@@ -74,6 +74,7 @@ d('optional record sharding, dual-write (real Postgres)', () => {
       '042-add-tournament-owner-epoch.sql',
       '061-tournament-storage-layout.sql',
       '062-tournament-shards.sql',
+      '068-shards-are-the-record.sql',
     ]) {
       await pool.query(migration(file));
     }
@@ -266,7 +267,8 @@ d('optional record sharding, dual-write (real Postgres)', () => {
       expect(
         (
           await one(
-            "SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'tournaments_shard_sync' AND NOT tgisinternal",
+            // this schema's table: pg_trigger spans the database, where another schema may have sharding on
+            "SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'tournaments_shard_sync' AND tgrelid = 'tournaments'::regclass AND NOT tgisinternal",
           )
         ).n,
       ).toBe(0);

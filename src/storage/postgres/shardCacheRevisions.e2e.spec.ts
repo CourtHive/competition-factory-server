@@ -1,3 +1,4 @@
+import { installDualWriteLayout, setDualWriteLayout } from './testing/dualWriteLayout';
 import { ACTIVE_SHARD_CACHE_REVISIONS_SQL } from './shardCacheRevisionGuard';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +17,11 @@ const fixture = (id: string) => ({
 describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache revisions (real PostgreSQL)', () => {
   const schema = 'cache_rev_' + randomUUID().replace(/-/g, '');
   let db: Pool;
-  const layout = (id: string, kind: string) => db.query('SELECT set_tournament_storage_layout($1,$2)', [id, kind]);
+  // These cases cover the 062 dual-write state, where `data` is still the record (see testing/dualWriteLayout.ts).
+  const layout = (id: string, kind: string) =>
+    kind === 'sharded'
+      ? setDualWriteLayout(db, id)
+      : db.query('SELECT set_tournament_storage_layout($1,$2)', [id, kind]);
   const insert = (id: string) =>
     db.query('INSERT INTO tournaments(tournament_id,data) VALUES ($1,$2)', [id, fixture(id)]);
   const versions = async (id: string) =>
@@ -52,9 +57,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
       'migrations/001-initial-schema.sql',
       'migrations/061-tournament-storage-layout.sql',
       'migrations/062-tournament-shards.sql',
+      'migrations/068-shards-are-the-record.sql',
       '../../scripts/sharding/enable-record-sharding.sql',
     ])
       await db.query(sql(file));
+    await installDualWriteLayout(db);
     await insert('old');
     await layout('old', 'sharded');
     preMigrationHeaps = await heaps();
@@ -100,7 +107,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
         client.query(`UPDATE tournaments SET data=${expression} WHERE tournament_id='changes'`);
       await save('data');
       expect(await events()).toEqual([]);
-      await client.query("SELECT set_tournament_storage_layout('changes','sharded')");
+      await setDualWriteLayout(client, 'changes');
       const created = await events();
       expect(created).toHaveLength(5);
       expect(created.every((row) => row.action === 'INSERT')).toBe(true);

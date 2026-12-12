@@ -1,4 +1,5 @@
 import { PostgresProjectionOutboxStorage } from 'src/storage/postgres/postgres-projection-outbox.storage';
+import { installDualWriteLayout, setDualWriteLayout } from 'src/storage/postgres/testing/dualWriteLayout';
 import { resetShardShadowStats, shardShadowStats } from '../../helpers/executionQueueShadow';
 import { PostgresParticipationStorage } from 'src/storage/postgres/postgres-participation.storage';
 import { commandFingerprint, CommandReceipts } from 'src/storage/postgres/commandReceipts';
@@ -51,7 +52,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
   async function settled() {
     const {
       rows: [parent],
-    } = await peer.query('SELECT data FROM tournaments WHERE tournament_id=$1', [tournamentId]);
+    } = await peer.query(
+      // Through the seam every reader uses: since 068 a sharded tournament's record is its shards and `data` is NULL.
+      'SELECT tournament_document(tournament_id, data) AS data FROM tournaments WHERE tournament_id=$1',
+      [tournamentId],
+    );
     const { rows } = await peer.query(
       'SELECT tournament_id, op, table_name, row_key, row_data, topic, snapshot_id FROM projection_queue ORDER BY seq',
     );
@@ -98,6 +103,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       '055-projection-snapshot-id-and-requests',
       '061-tournament-storage-layout',
       '062-tournament-shards',
+      '068-shards-are-the-record',
     ];
     for (const name of migrations)
       await pool.query(
@@ -106,6 +112,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
     await pool.query(
       await readFile(join(__dirname, '../../../../scripts/sharding/enable-record-sharding.sql'), 'utf8'),
     );
+    await installDualWriteLayout(pool);
     vi.stubEnv('PROJECTION_OUTBOX_ENABLED', 'true');
     vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
     vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'false');
@@ -196,6 +203,10 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       if (mode === 'divergent') {
         // Falsification: change only a physical draw at the SAME parent revision. The diagnostic must
         // see the injected difference; the client, parent, and durable projection must stay authoritative.
+        // Shards can differ from the record only in the 062 dual-write state, where `data` is still the record:
+        // once the shards are the record (068) the authoritative fetch reads the same edited draw.
+        await pool.query("SELECT set_tournament_storage_layout($1,'document')", [tournamentId]);
+        await setDualWriteLayout(pool, tournamentId);
         await pool.query(
           "UPDATE draw_definitions SET draw = draw || jsonb_build_object('drawName', 'only-on-shadow') WHERE tournament_id=$1 AND draw_id=$2",
           [tournamentId, drawId],

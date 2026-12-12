@@ -21,9 +21,14 @@ async function applyMigrations() {
   const { getPostgresConfig } = await import('src/storage/postgres/postgres.config.js');
   const { Pool } = await import('pg');
 
+  const { shardEveryTournament, shardEveryTournamentRequested } =
+    await import('src/storage/postgres/testShardEveryTournament.js');
+
   const pool = new Pool(getPostgresConfig());
   try {
     await new MigrationRunnerService(pool as any).onModuleInit();
+    // CFS_TEST_SHARD_EVERY_TOURNAMENT=true runs the whole suite with every tournament's shards as its record.
+    if (shardEveryTournamentRequested()) await shardEveryTournament(pool as any, console);
   } finally {
     await pool.end();
   }

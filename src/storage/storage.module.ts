@@ -8,6 +8,7 @@ import { PROVIDER_API_KEY_STORAGE } from './interfaces/provider-api-key-storage.
 import { USER_PROVISIONER_STORAGE } from './interfaces/user-provisioner-storage.interface';
 import { PROVIDER_ARCHIVE_STORAGE } from './interfaces/provider-archive-storage.interface';
 import { PROVIDER_CATALOG_STORAGE } from './interfaces/provider-catalog-storage.interface';
+import { ShardEveryTournamentService } from './postgres/shard-every-tournament.service';
 import { USER_PROVIDER_STORAGE } from './interfaces/user-provider-storage.interface';
 import { REFRESH_TOKEN_STORAGE } from './interfaces/refresh-token-storage.interface';
 import { PARTICIPATION_STORAGE } from './interfaces/participation-storage.interface';
@@ -132,6 +133,7 @@ const drawIntegrityFindingsStorageProvider = makeStorageProvider(
     pgPoolProvider,
     PgPoolLifecycle,
     MigrationRunnerService,
+    ShardEveryTournamentService,
     tournamentStorageProvider,
     userStorageProvider,
     providerStorageProvider,
