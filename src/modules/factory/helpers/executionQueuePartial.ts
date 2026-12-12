@@ -21,8 +21,8 @@ import type {
  * factory footprint needs the whole record, a footprint the reader cannot serve, or any fallback the read reports,
  * loads and saves the whole record exactly as before.
  *
- * The read always includes the whole roster, even where the footprint asks only for draws: the save rewrites the
- * roster and rebuilds the participation index from it, and the projection hydrates matchUps with participants. The
+ * The read always includes the participants row (one row per tournament), even where the footprint asks only for
+ * draws: the projection hydrates matchUps with participants, and a save that names any participant writes the row. The
  * engine is told what was loaded (`loadedFootprint`), so a method that reaches beyond it is refused rather than run
  * against missing data.
  */
@@ -144,7 +144,6 @@ export async function fetchPartialForMutation({
       parentRevision: result.parentRevision,
       drawLocations: result.drawLocations,
       eventIds: (tournamentRecord.events ?? []).map((event: any) => event.eventId),
-      participantIds: (tournamentRecord.participants ?? []).map((participant: any) => participant?.participantId),
       loadedFootprint: result.loadedFootprint,
     },
   };
@@ -166,7 +165,7 @@ export function recordPartialSaveEvidence(
   const written = saved.written;
   const detail = written
     ? ` ${written.mode} shell=${written.sent.shell ? 1 : 0} draws=${written.sent.draws}` +
-      ` participants=${written.sent.participants} changed=${Number(written.changed.shell) + written.changed.drawIds.length + written.changed.participantOrds.length}`
+      ` participants=${Number(written.sent.participants)} changed=${Number(written.changed.shell) + written.changed.drawIds.length + Number(written.changed.participants)}`
     : '';
   writeEvidence(`${outcome} ${tournamentId}${detail}`, env);
   if (written?.misses?.length) writeEvidence(`missed ${tournamentId} ${written.misses.join(',')}`, env);

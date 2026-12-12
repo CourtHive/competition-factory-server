@@ -1,6 +1,7 @@
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
 import { configuredShardBodyCache } from './shardBodyCache';
 import { readPhysicalFootprint } from './physicalFootprintReader';
+import { readTournamentRows } from './tournamentRows';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
 import { footprintRowsPayload, narrowingMisses } from './footprintWrite';
 import { markRecordRevision } from './recordRevision';
@@ -96,43 +97,33 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   }
 
   async findTournamentRecord({ tournamentId }: { tournamentId: string }) {
-    const result = await (commandClient(this.pool) ?? this.pool).query(
-      'SELECT tournament_document(tournament_id, data) AS data FROM tournaments WHERE tournament_id = $1',
-      [tournamentId],
-    );
-    if (!result.rows.length) return { error: 'Tournament not found' };
-    return { tournamentRecord: result.rows[0].data };
+    const [row] = await readTournamentRows(commandClient(this.pool) ?? this.pool, [tournamentId]);
+    if (!row) return { error: 'Tournament not found' };
+    return { tournamentRecord: row.data };
   }
 
   async fetchTournamentRecords(params: { tournamentIds?: string[]; tournamentId?: string; captureRevision?: boolean }) {
     if (!params) return { error: { message: 'No params provided' } };
 
     const tournamentIds =
-      (params?.tournamentIds?.length && params.tournamentIds) || [params?.tournamentId].filter(Boolean);
+      (params?.tournamentIds?.length && params.tournamentIds) ||
+      [params?.tournamentId].filter((id): id is string => Boolean(id));
 
     if (!tournamentIds.length) {
       return { error: factoryConstants.errorConditionConstants.MISSING_TOURNAMENT_RECORD };
     }
 
-    const versionColumn =
-      params.captureRevision === true
-        ? ", xmin::text || '/' || extract(epoch FROM updated_at)::text AS record_revision"
-        : '';
-    const result = await (commandClient(this.pool) ?? this.pool).query(
-      `SELECT tournament_id, tournament_document(tournament_id, data) AS data, updated_at${versionColumn}
-       FROM tournaments WHERE tournament_id = ANY($1)`,
-      [tournamentIds],
-    );
+    const rows = await readTournamentRows(commandClient(this.pool) ?? this.pool, tournamentIds);
 
     const tournamentRecords: Record<string, any> = {};
     const serverUpdatedAt: Record<string, string> = {};
-    for (const row of result.rows) {
-      markRecordRevision(row.data, row.tournament_id, row.record_revision);
+    for (const row of rows) {
+      if (params.captureRevision === true) markRecordRevision(row.data, row.tournament_id, row.record_revision);
       tournamentRecords[row.tournament_id] = row.data;
       serverUpdatedAt[row.tournament_id] = toIso(row.updated_at);
     }
 
-    const fetched = result.rows.length;
+    const fetched = rows.length;
     const notFound = tournamentIds.length - fetched;
 
     if (!fetched) return { error: factoryConstants.errorConditionConstants.MISSING_TOURNAMENT_RECORD };
@@ -238,7 +229,7 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   }
 
   /**
-   * Save what an authoritative partial read loaded (migration 070): the shell, draws and participants to the rows they
+   * Save what an authoritative partial read loaded (migration 071): the shell, draws and participants to the rows they
    * came from. The same `owner_epoch` fence as the whole-record save, plus the read's revision as a compare-and-swap.
    * One statement: atomic alone, and part of the command transaction when there is one.
    *
@@ -269,12 +260,12 @@ export class PostgresTournamentStorage implements ITournamentStorage {
 
     const shell = payload.shell && JSON.stringify(payload.shell);
     const draws = JSON.stringify(payload.draws);
-    const participants = JSON.stringify(payload.participants);
+    const participants = payload.participants && JSON.stringify(payload.participants);
     const {
       rows: [row],
     } = await (commandClient(this.pool) ?? this.pool).query(
-      'SELECT outcome, written_at, changed FROM write_tournament_rows($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7)',
-      [key, basis.parentRevision, ownerEpoch, shell, draws, participants, payload.rosterLength],
+      'SELECT outcome, written_at, changed FROM write_tournament_rows($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)',
+      [key, basis.parentRevision, ownerEpoch, shell, draws, participants],
     );
 
     if (row?.outcome === 'fenced') return this.recordFenceRejection(key, ownerEpoch);
@@ -287,21 +278,20 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const changed = {
       shell: !!row.changed?.shell,
       draws: row.changed?.draws ?? [],
-      participants: row.changed?.participants ?? [],
+      participants: !!row.changed?.participants,
     };
-    const misses =
-      narrowing === 'shadow' && scope ? narrowingMisses(scope, changed, basis.participantIds ?? []) : undefined;
+    const misses = narrowing === 'shadow' && scope ? narrowingMisses(scope, changed) : undefined;
     if (misses?.length)
       this.logger.error(`narrowed-write shadow miss for tournament ${key}: ${misses.join(', ')} changed but not named`);
     return {
       ...SUCCESS,
-      bytes: (shell?.length ?? 0) + draws.length + participants.length,
+      bytes: (shell?.length ?? 0) + draws.length + (participants?.length ?? 0),
       serverUpdatedAt: toIso(row.written_at),
       written: {
         mode: narrowed ? 'narrowed' : 'full',
         ...(!narrowed && { fullReason: scope?.full ? scope.fullReason : `narrowing ${narrowing}` }),
-        sent: { shell: !!shell, draws: payload.draws.length, participants: payload.participants.length },
-        changed: { shell: changed.shell, drawIds: changed.draws, participantOrds: changed.participants },
+        sent: { shell: !!shell, draws: payload.draws.length, participants: !!participants },
+        changed: { shell: changed.shell, drawIds: changed.draws, participants: changed.participants },
         ...(misses && { misses }),
       },
     };
@@ -433,13 +423,18 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   async fetchStoredDrawIds({ tournamentIds }: { tournamentIds: string[] }): Promise<Record<string, string[]>> {
     const drawIds: Record<string, string[]> = {};
     if (!tournamentIds?.length) return drawIds;
-    // `lax` path mode: an `events` or `drawDefinitions` that is not an array yields nothing rather than an error
+    // A document's drawIds from its `data` (`lax`: an `events` or `drawDefinitions` that is not an array yields
+    // nothing rather than an error); a tournament whose shards are its record, from its draw rows.
     const result = await (commandClient(this.pool) ?? this.pool).query(
       `SELECT t.tournament_id,
               COALESCE(array_agg(d.draw_id) FILTER (WHERE d.draw_id IS NOT NULL), '{}') AS draw_ids
          FROM tournaments t
          LEFT JOIN LATERAL (
-           SELECT jsonb_path_query(tournament_document(t.tournament_id, t.data), 'lax $.events[*].drawDefinitions[*].drawId') #>> '{}' AS draw_id
+           SELECT jsonb_path_query(t.data, 'lax $.events[*].drawDefinitions[*].drawId') #>> '{}' AS draw_id
+            WHERE t.data IS NOT NULL
+           UNION ALL
+           SELECT r.draw_id FROM draw_definitions r
+            WHERE t.data IS NULL AND r.tournament_id = t.tournament_id
          ) d ON TRUE
         WHERE t.tournament_id = ANY($1)
         GROUP BY t.tournament_id`,

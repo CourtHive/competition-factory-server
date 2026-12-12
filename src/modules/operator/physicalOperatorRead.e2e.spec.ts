@@ -4,6 +4,7 @@ import { recordRevision } from 'src/storage/postgres/recordRevision';
 import { queryTournamentRecords } from '../factory/functions/private/queryTournamentRecords';
 import { PostgresTournamentStorage } from 'src/storage/postgres/postgres-tournament.storage';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
+import { TOURNAMENT_ROWS_SQL } from 'src/storage/postgres/tournamentRows';
 import asyncGlobalState from '../factory/engines/asyncGlobalState';
 import { OperatorMatchService } from './operator-match.service';
 import { ForbiddenException } from '@nestjs/common';
@@ -46,7 +47,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical factor
       'migrations/042-add-tournament-owner-epoch.sql',
       'migrations/061-tournament-storage-layout.sql',
       'migrations/062-tournament-shards.sql',
+      'migrations/067-shard-cache-revisions.sql',
       'migrations/068-shards-are-the-record.sql',
+      'migrations/071-shard-participants-row.sql',
       '../../scripts/sharding/enable-record-sharding.sql',
     ]) {
       await pool.query(readFileSync(join(dir, file), 'utf8'));
@@ -188,7 +191,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical factor
         });
         expect(got.tournamentRecords?.[id]?.tournamentId).toEqual(id);
         expect(calls).toHaveBeenCalledTimes(1);
-        expect(calls.mock.calls[0][0]).toContain('tournament_document(tournament_id, data)');
+        expect(calls.mock.calls[0][0]).toBe(TOURNAMENT_ROWS_SQL);
         calls.mockClear();
         expect(await adapter.fetchTournamentMetadata([id])).toMatchObject([{ tournamentId: id, providerId: 'p' }]);
         expect(calls).toHaveBeenCalledTimes(1);

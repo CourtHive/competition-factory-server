@@ -1,7 +1,7 @@
 import { configuredShardBodyCache, drawBodyKey, ShardBodyCache, type ShardBodyLocation } from './shardBodyCache';
 
 const shell = { kind: 'shell' } as const;
-const participant = (ord: number): ShardBodyLocation => ({ kind: 'participant', ord });
+const roster: ShardBodyLocation = { kind: 'roster' };
 const draw = (eventOrd: number, ord: number, eventId = 'event', drawId = 'draw'): ShardBodyLocation => ({
   kind: 'draw',
   eventOrd,
@@ -51,8 +51,8 @@ it('selects by stored draw labels and event siblings but keys every body by its 
   cache.put('t', draw(0, 1, 'event', 'other'), 'sibling', doc);
   cache.put('t', draw(1, 0, 'otherEvent', 'draw'), 'duplicate logical id', doc);
   cache.put('t', draw(1, 1, 'otherEvent', 'other'), 'unselected', doc);
-  cache.put('t', participant(0), 'ordinal zero', doc);
-  cache.put('t', participant(1), 'ordinal one', doc);
+  cache.put('t', roster, 'old roster', doc);
+  cache.put('t', roster, 'roster', doc);
   cache.put('other', draw(0, 0), 'other-tournament', doc);
   const scoped = cache.snapshot('t', ['draw'], 'event', true);
   expect(scoped.shell?.token).toBe('shell');
@@ -61,14 +61,11 @@ it('selects by stored draw labels and event siblings but keys every body by its 
     [drawBodyKey(0, 1), 'sibling'],
     [drawBodyKey(1, 0), 'duplicate logical id'],
   ]);
-  expect([...scoped.participants].map(([key, h]) => [key, h.token])).toEqual([
-    [0, 'ordinal zero'],
-    [1, 'ordinal one'],
-  ]);
+  expect(scoped.roster?.token).toBe('roster');
   scoped.release();
   const narrow = cache.snapshot('t', ['other'], undefined, false);
   expect([...narrow.draws.keys()]).toEqual(['0/1', '1/1']);
-  expect(narrow.participants.size).toBe(0);
+  expect(narrow.roster).toBeUndefined();
   narrow.release();
   const foreign = fresh(cache, 'other');
   expect(foreign.draws.get('0/0')?.token).toBe('other-tournament');
@@ -80,13 +77,13 @@ it('parses privately for each use and isolates the stored locator from caller mu
   const at = { kind: 'draw' as const, eventId: 'event', eventOrd: 0, ord: 0, drawId: 'draw' };
   cache.put('t', at, '1', doc);
   at.drawId = 'wrong';
-  for (const where of [shell, participant(0)]) cache.put('t', where, '1', doc);
+  for (const where of [shell, roster]) cache.put('t', where, '1', doc);
   const a = fresh(cache);
   const b = fresh(cache);
   for (const get of [
     (x: typeof a) => x.shell!,
     (x: typeof a) => x.draws.get('0/0')!,
-    (x: typeof a) => x.participants.get(0)!,
+    (x: typeof a) => x.roster!,
   ]) {
     const changed = get(a).parse<Document>();
     changed.value.names.splice(0);
@@ -98,12 +95,12 @@ it('parses privately for each use and isolates the stored locator from caller mu
 });
 
 it('uses one byte LRU across all parts and tournaments; only consumed hits promote', () => {
-  const weights = [weight('a', shell), weight('b', draw(0, 0)), weight('c', participant(0))];
+  const weights = [weight('a', shell), weight('b', draw(0, 0)), weight('c', roster)];
   const budget = weights.reduce((sum, n) => sum + n, 0);
   const cache = new ShardBodyCache(budget);
   cache.put('a', shell, '1', doc);
   cache.put('b', draw(0, 0), '1', doc);
-  cache.put('c', participant(0), '1', doc);
+  cache.put('c', roster, '1', doc);
   expect(cache.retainedBytes).toBe(budget);
   const touch = fresh(cache, 'a');
   touch.shell!.parse();
@@ -118,7 +115,7 @@ it('uses one byte LRU across all parts and tournaments; only consumed hits promo
   expect(version(cache, 'a')).toBe('1');
   expect(version(cache, 'd')).toBe('1');
   const c = fresh(cache, 'c');
-  expect(c.participants.get(0)?.token).toBe('1');
+  expect(c.roster?.token).toBe('1');
   c.release();
 });
 

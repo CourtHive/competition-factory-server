@@ -101,34 +101,28 @@ function twoDrawsTwoParticipants(): { record: any; basis: any } {
   record.events[1].drawDefinitions.push({ drawId: 'd3', structures: [] });
   const b = basis();
   b.drawLocations.d3 = { eventId: 'e2', eventOrd: 1, ord: 4 };
-  b.participantIds = ['p1', 'p2'];
   return { record, basis: b };
 }
 
 describe('footprintRowsPayload', () => {
-  it('without a scope, or with a full one, sends everything loaded with the roster whole', () => {
+  it('without a scope, or with a full one, sends everything loaded with the participants row whole', () => {
     const { record, basis: b } = twoDrawsTwoParticipants();
     for (const s of [undefined, scope({ full: true, fullReason: 'topic x' })]) {
       const payload: any = footprintRowsPayload(record, b, s);
       expect(payload.shell).not.toBeNull();
       expect(payload.draws.map((d) => d.draw_id)).toEqual(['d2', 'd3']);
-      expect(payload.participants).toEqual([
-        { ord: 0, participant: record.participants[0] },
-        { ord: 1, participant: record.participants[1] },
-      ]);
-      expect(payload.rosterLength).toBe(2);
+      expect(payload.participants).toBe(record.participants);
       expect(payload.fullReason).toBe(s ? 'topic x' : 'not narrowed');
     }
   });
 
-  it('narrowed: no shell, only the named draw, no participants', () => {
+  it('narrowed: no shell, only the named draw, no participants row', () => {
     const { record, basis: b } = twoDrawsTwoParticipants();
     const payload: any = footprintRowsPayload(record, b, scope({ drawIds: new Set(['d3']) }));
     expect(payload).toEqual({
       shell: null,
       draws: [expect.objectContaining({ draw_id: 'd3', ord: 4 })],
-      participants: [],
-      rosterLength: null,
+      participants: null,
     });
   });
 
@@ -138,31 +132,15 @@ describe('footprintRowsPayload', () => {
     expect(payload.draws.map((d) => d.draw_id)).toEqual(['d2', 'd3']);
   });
 
-  it('narrowed: a named participant at the position it was read from', () => {
-    const { record, basis: b } = twoDrawsTwoParticipants();
-    const payload: any = footprintRowsPayload(record, b, scope({ shell: true, participantIds: new Set(['p2']) }));
-    expect(payload.shell).not.toBeNull();
-    expect(payload.participants).toEqual([{ ord: 1, participant: record.participants[1] }]);
-    expect(payload.rosterLength).toBeNull();
-  });
-
   it.each([
-    ['the roster grew', (r: any) => r.participants.push({ participantId: 'p3' })],
-    ['the roster was reordered', (r: any) => r.participants.reverse()],
-    ['the named participant is gone', (r: any) => (r.participants[1] = { participantId: 'p9' })],
-  ])('narrowed: the whole roster when %s', (_, change) => {
+    ['a participant is named', { participantIds: new Set(['p2']) }],
+    ['the roster changed', { wholeRoster: true }],
+  ])('narrowed: the participants row, whole, when %s', (_, over) => {
     const { record, basis: b } = twoDrawsTwoParticipants();
-    change(record);
-    const payload: any = footprintRowsPayload(record, b, scope({ participantIds: new Set(['p2']) }));
-    expect(payload.rosterLength).toBe(record.participants.length);
-    expect(payload.participants).toHaveLength(record.participants.length);
-  });
-
-  it('the whole roster when the roster as read is not known', () => {
-    const { record, basis: b } = twoDrawsTwoParticipants();
-    delete b.participantIds;
-    const payload: any = footprintRowsPayload(record, b, scope({ participantIds: new Set(['p2']) }));
-    expect(payload.rosterLength).toBe(2);
+    record.participants.push({ participantId: 'p3' });
+    const payload: any = footprintRowsPayload(record, b, scope({ shell: true, ...over }));
+    expect(payload.shell).not.toBeNull();
+    expect(payload.participants).toBe(record.participants);
   });
 
   it('refuses, whatever the scope, a record that no longer fits the rows it was read from', () => {
@@ -175,23 +153,17 @@ describe('footprintRowsPayload', () => {
 });
 
 describe('narrowingMisses', () => {
-  const changed = { shell: true, draws: ['d2', 'd3'], participants: [1] };
+  const changed = { shell: true, draws: ['d2', 'd3'], participants: true };
   it('names every changed row the scope did not', () => {
-    expect(narrowingMisses(scope({ drawIds: new Set(['d2']) }), changed, ['p1', 'p2'])).toEqual([
-      'shell',
-      'draw d3',
-      'participant p2',
-    ]);
+    expect(narrowingMisses(scope({ drawIds: new Set(['d2']) }), changed)).toEqual(['shell', 'draw d3', 'participants']);
   });
   it('is empty when the scope covers what changed, or is full', () => {
     const covering = scope({ shell: true, allDraws: true, participantIds: new Set(['p2']) });
-    expect(narrowingMisses(covering, changed, ['p1', 'p2'])).toEqual([]);
-    expect(narrowingMisses(scope({ shell: true, allDraws: true, wholeRoster: true }), changed, [])).toEqual([]);
-    expect(narrowingMisses(scope({ full: true }), changed, [])).toEqual([]);
+    expect(narrowingMisses(covering, changed)).toEqual([]);
+    expect(narrowingMisses(scope({ shell: true, allDraws: true, wholeRoster: true }), changed)).toEqual([]);
+    expect(narrowingMisses(scope({ full: true }), changed)).toEqual([]);
   });
-  it('names a changed position by its number when the roster as read does not reach it', () => {
-    expect(
-      narrowingMisses(scope({ shell: true, allDraws: true }), { shell: false, draws: [], participants: [7] }, []),
-    ).toEqual(['participant 7']);
+  it('is empty for a participants row that did not change', () => {
+    expect(narrowingMisses(scope({ shell: true, allDraws: true }), { ...changed, participants: false })).toEqual([]);
   });
 });

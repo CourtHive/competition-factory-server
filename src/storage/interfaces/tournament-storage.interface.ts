@@ -4,7 +4,7 @@ export const TOURNAMENT_STORAGE = Symbol('TOURNAMENT_STORAGE');
 
 /**
  * How a tournament's record is stored. `document` is the one-row-per-tournament `tournaments.data` and is the default
- * and always-supported layout; `sharded` (shell, draws and participants in rows of their own) is optional and
+ * and always-supported layout; `sharded` (a shell row, one participants row and one row per draw; migration 071) is optional and
  * per tournament. A tournament with no layout row is in `document`.
  */
 export type StorageLayout = 'document' | 'sharded';
@@ -57,8 +57,6 @@ export interface FootprintSaveBasis {
   /** The shell's events as read, in order: a draw row is keyed by its event's position. */
   eventIds: string[];
   loadedFootprint: Footprint;
-  /** The roster as read, by position: a narrowed save writes a named participant back to the position it held. */
-  participantIds?: string[];
 }
 
 export interface FootprintSaveResult {
@@ -72,7 +70,7 @@ export interface FootprintSaveResult {
   refused?: string;
   bytes?: number;
   serverUpdatedAt?: string;
-  /** What the save wrote, and what the database found had changed (migration 070). */
+  /** What the save wrote, and what the database found had changed (migration 071). */
   written?: FootprintWriteReport;
 }
 
@@ -99,8 +97,9 @@ export interface FootprintWriteReport {
   mode: 'full' | 'narrowed';
   /** Why a save that could have been narrowed was not. */
   fullReason?: string;
-  sent: { shell: boolean; draws: number; participants: number };
-  changed: { shell: boolean; drawIds: string[]; participantOrds: number[] };
+  /** `participants`: whether the participants row (one row, whole) was sent, or found changed. */
+  sent: { shell: boolean; draws: number; participants: boolean };
+  changed: { shell: boolean; drawIds: string[]; participants: boolean };
   /** Shadow only: rows that changed but that the notices did not name. Empty when narrowing would have been right. */
   misses?: string[];
 }

@@ -37,6 +37,10 @@ describe('durable command atomic commit and recovery', () => {
       '042-add-tournament-owner-epoch.sql',
       '054-command-receipts.sql',
       '061-tournament-storage-layout.sql',
+      '062-tournament-shards.sql',
+      '067-shard-cache-revisions.sql',
+      '068-shards-are-the-record.sql',
+      '071-shard-participants-row.sql',
     ]) {
       await pool.query(await readFile(join(__dirname, 'migrations', file), 'utf8'));
     }

@@ -5,6 +5,7 @@ import { PostgresParticipationStorage } from 'src/storage/postgres/postgres-part
 import { commandFingerprint, CommandReceipts } from 'src/storage/postgres/commandReceipts';
 import { PostgresTournamentStorage } from 'src/storage/postgres/postgres-tournament.storage';
 import { PostgresCalendarStorage } from 'src/storage/postgres/postgres-calendar.storage';
+import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
 import { PostgresProviderStorage } from 'src/storage/postgres/postgres-provider.storage';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
@@ -86,11 +87,12 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
 
   const rows = async (sql: string) => (await peer.query(sql, [tournamentId])).rows;
   async function settled() {
-    const [parent] = await rows(
-      'SELECT tournament_document(tournament_id, data) AS data, provider_id, tournament_name, start_date, end_date FROM tournaments WHERE tournament_id=$1',
+    const [columns] = await rows(
+      'SELECT provider_id, tournament_name, start_date, end_date FROM tournaments WHERE tournament_id=$1',
     );
+    const [record] = await readTournamentRows(peer, [tournamentId]);
     return {
-      parent,
+      parent: { data: record?.data, ...columns },
       outbox: await rows(
         'SELECT tournament_id, op, table_name, row_key, row_data, topic, snapshot_id FROM projection_queue WHERE tournament_id=$1 ORDER BY seq',
       ),
@@ -155,6 +157,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       '068-shards-are-the-record',
       '069-write-tournament-footprint',
       '070-write-tournament-rows',
+      '071-shard-participants-row',
     ])
       await pool.query(
         await readFile(join(__dirname, '../../../../storage/postgres/migrations', `${name}.sql`), 'utf8'),
@@ -230,10 +233,10 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       expect(whole.outbox.length).toBeGreaterThan(0);
       // what was sent: everything loaded, unless narrowed to the one draw the notices named
       if (narrowing === 'on')
-        expect(written).toMatchObject({ mode: 'narrowed', sent: { shell: false, draws: 1, participants: 0 } });
-      else expect(written).toMatchObject({ mode: 'full', sent: { shell: true, draws: 1, participants: 24 } });
+        expect(written).toMatchObject({ mode: 'narrowed', sent: { shell: false, draws: 1, participants: false } });
+      else expect(written).toMatchObject({ mode: 'full', sent: { shell: true, draws: 1, participants: true } });
       // the database's account: only the one draw changed, and in shadow the notices named it
-      expect(written.changed).toEqual({ shell: false, drawIds: [drawId], participantOrds: [] });
+      expect(written.changed).toEqual({ shell: false, drawIds: [drawId], participants: false });
       if (narrowing === 'shadow') expect(written.misses).toEqual([]);
       expect(await drawRow(otherDrawId)).toEqual(untouched);
       // and the row it did load was written
@@ -321,7 +324,6 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         parentRevision: result.parentRevision,
         drawLocations: result.drawLocations,
         eventIds: record.events.map((e) => e.eventId),
-        participantIds: record.participants.map((p) => p.participantId),
         loadedFootprint: result.loadedFootprint,
       };
       return { record, basis };
@@ -427,18 +429,15 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       participantIds: new Set<string>(),
       ...over,
     });
-    const storedParticipant = async (ord: number) =>
-      (await rows(`SELECT participant FROM tournament_participants WHERE tournament_id=$1 AND ord=${ord}`))[0]
-        ?.participant;
+    const rosterRow = async () =>
+      (await rows('SELECT participants, cache_revision, updated_at FROM tournament_rosters WHERE tournament_id=$1'))[0];
 
-    it('narrowed, writes one named participant at the position it was read from, and only that row', async () => {
+    it('narrowed, writes the participants row whole when a participant is named, and no other row', async () => {
       const { record, basis } = await partialRead();
-      const ord = 5;
-      const target = record.participants[ord];
+      const target = record.participants[5];
       target.participantName = 'Renamed';
-      const before = await rows(
-        'SELECT ord, updated_at FROM tournament_participants WHERE tournament_id=$1 ORDER BY ord',
-      );
+      const before = await rosterRow();
+      const untouched = await drawRow(drawId);
       const saved = await storage.saveTournamentFootprint({
         tournamentRecord: record,
         basis,
@@ -447,16 +446,27 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       });
       expect(saved).toMatchObject({
         success: true,
-        written: { mode: 'narrowed', sent: { shell: true, draws: 0, participants: 1 } },
+        written: { mode: 'narrowed', sent: { shell: true, draws: 0, participants: true } },
       });
-      expect(saved.written!.changed.participantOrds).toEqual([ord]);
-      expect((await storedParticipant(ord)).participantName).toBe('Renamed');
-      const after = await rows(
-        'SELECT ord, updated_at FROM tournament_participants WHERE tournament_id=$1 ORDER BY ord',
-      );
-      expect(after.filter((row, i) => row.updated_at.getTime() !== before[i].updated_at.getTime())).toEqual([
-        after[ord],
-      ]);
+      expect(saved.written!.changed.participants).toBe(true);
+      const after = await rosterRow();
+      expect(after.participants[5].participantName).toBe('Renamed');
+      expect(after.participants).toHaveLength(before.participants.length);
+      expect(after.cache_revision).not.toBe(before.cache_revision);
+      expect(await drawRow(drawId)).toEqual(untouched);
+    });
+
+    it('an unchanged participants row keeps its revision', async () => {
+      const { record, basis } = await partialRead();
+      const before = await rosterRow();
+      const saved = await storage.saveTournamentFootprint({
+        tournamentRecord: record,
+        basis,
+        narrowing: 'on',
+        scope: scopeOf({ wholeRoster: true }),
+      });
+      expect(saved.written).toMatchObject({ sent: { participants: true }, changed: { participants: false } });
+      expect((await rosterRow()).cache_revision).toBe(before.cache_revision);
     });
 
     it('a scope too narrow loses the change when on, and shadow names exactly what it would have lost', async () => {
@@ -472,7 +482,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         scope: tooNarrow(),
       });
       expect(on.success).toBe(true);
-      expect(await storedParticipant(3)).toEqual(original);
+      expect((await rosterRow()).participants[3]).toEqual(original);
 
       ({ record, basis } = await partialRead());
       record.participants[3].participantName = 'Kept';
@@ -482,39 +492,26 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         narrowing: 'shadow',
         scope: tooNarrow(),
       });
-      expect(shadow.written).toMatchObject({ mode: 'full', misses: [`participant ${original.participantId}`] });
-      expect((await storedParticipant(3)).participantName).toBe('Kept');
+      expect(shadow.written).toMatchObject({ mode: 'full', misses: ['participants'] });
+      expect((await rosterRow()).participants[3].participantName).toBe('Kept');
     });
 
-    it('the database refuses a participant named at a position it does not hold, and writes nothing', async () => {
-      const { record, basis } = await partialRead();
+    it('the database refuses participants that are not an array, and writes nothing', async () => {
+      const { basis } = await partialRead();
       const before = await stored();
       await expect(
-        peer.query('SELECT * FROM write_tournament_rows($1, $2, 0, NULL, $3::jsonb, $4::jsonb, NULL)', [
+        peer.query('SELECT * FROM write_tournament_rows($1, $2, 0, NULL, $3::jsonb, $4::jsonb)', [
           tournamentId,
           basis.parentRevision,
           '[]',
-          JSON.stringify([{ ord: 1, participant: { ...record.participants[2], participantName: 'Moved' } }]),
+          '{"participantId":"p"}',
         ]),
-      ).rejects.toThrow(/0 of 1 participants found/);
+      ).rejects.toThrow(/malformed payload/);
       expect(await stored()).toEqual(before);
     });
 
-    it('the database refuses a whole roster whose length is not the one declared', async () => {
-      const { basis } = await partialRead();
-      await expect(
-        peer.query('SELECT * FROM write_tournament_rows($1, $2, 0, NULL, $3::jsonb, $4::jsonb, 3)', [
-          tournamentId,
-          basis.parentRevision,
-          '[]',
-          '[]',
-        ]),
-      ).rejects.toThrow(/malformed payload/);
-    });
-
-    it('a whole roster that shrank reports the deleted positions as changed', async () => {
+    it('a roster that shrank is written whole', async () => {
       const { record, basis } = await partialRead();
-      const count = record.participants.length;
       // drop the last participant, who is in no draw entry of the loaded draw
       const inDraw = new Set(
         record.events
@@ -531,29 +528,20 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         scope: scopeOf({ shell: true, wholeRoster: true }),
       });
       expect(saved.success).toBe(true);
-      expect(saved.written!.sent.participants).toBe(count - 1);
-      expect(saved.written!.changed.participantOrds).toContain(count - 1);
+      expect(saved.written).toMatchObject({ sent: { participants: true }, changed: { participants: true } });
       expect((await stored()).participants.map((p) => p.participantId)).toEqual(
         record.participants.map((p) => p.participantId),
       );
     });
 
-    it('070 is idempotent', async () => {
+    it('071 is idempotent', async () => {
       await pool.query(
         await readFile(
-          join(__dirname, '../../../../storage/postgres/migrations/070-write-tournament-rows.sql'),
+          join(__dirname, '../../../../storage/postgres/migrations/071-shard-participants-row.sql'),
           'utf8',
         ),
       );
-    });
-
-    it('069 is idempotent', async () => {
-      await pool.query(
-        await readFile(
-          join(__dirname, '../../../../storage/postgres/migrations/069-write-tournament-footprint.sql'),
-          'utf8',
-        ),
-      );
+      expect((await settled()).drift).toEqual([]);
     });
   });
 });

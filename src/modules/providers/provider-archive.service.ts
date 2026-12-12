@@ -27,6 +27,7 @@ import { Pool } from 'pg';
 import fs from 'fs/promises';
 import path from 'path';
 
+import { placeShardedRecords } from 'src/storage/postgres/tournamentRows';
 import { AmsPoliciesClient } from './ams-policies-client.service';
 import { PG_POOL } from 'src/storage/postgres/postgres.config';
 
@@ -163,12 +164,13 @@ export class ProviderArchiveService {
     // Tournaments — one file per record. Even for a large provider this
     // stays manageable: one JSON file per tournament, content roughly
     // equal to what the live DB already stores.
+    // A tournament whose shards are its record (`data` NULL) has its rows read and placed into its shell.
     const tournaments = await this.pool.query(
-      `SELECT tournament_id, provider_id, tournament_name, start_date, end_date,
-              tournament_document(tournament_id, data) AS data, created_at, updated_at
+      `SELECT tournament_id, provider_id, tournament_name, start_date, end_date, data, created_at, updated_at
          FROM tournaments WHERE provider_id = $1`,
       [provider.providerId],
     );
+    await placeShardedRecords(this.pool, tournaments.rows);
     const tournamentIds = tournaments.rows.map((r) => r.tournament_id);
     for (const row of tournaments.rows) {
       const rel = path.join('tournaments', `${row.tournament_id}.json`);

@@ -38,9 +38,9 @@ it('reports validated part reuse and transfers for the selected pool and window'
   const pool = { connect: vi.fn() } as unknown as Pool;
   const other = { connect: vi.fn() } as unknown as Pool;
   const service = new LoadWindowService(pool);
-  const reused = { shell: 1, draw: 2, participant: 3 };
-  const transferred = { shell: 0, draw: 1, participant: 4 };
-  const empty = { shell: 0, draw: 0, participant: 0 };
+  const reused = { shell: 1, draw: 2, roster: 3 };
+  const transferred = { shell: 0, draw: 1, roster: 4 };
+  const empty = { shell: 0, draw: 0, roster: 0 };
   shardCacheReadObserver(pool)?.(reused, transferred);
   const first = service.start();
   try {
@@ -66,8 +66,9 @@ it.each(['reset', 'open'] as const)(
       shell_body: JSON.stringify({ tournamentId: 't', events: [{ eventId: 'e', drawDefinitions: [] }] }),
       draws: [{ event_ord: 0, event_id: 'e', ord: 0, draw_id: 'd', token: null }],
       draw_bodies: JSON.stringify({ drawId: 'd' }),
-      roster: null,
-      participant_bodies: null,
+      roster_token: null,
+      roster_body: null,
+      has_roster: false,
       parent_revision: 'revision',
       updated_at: '2026-11-23',
     });
@@ -106,13 +107,13 @@ it.each(['reset', 'open'] as const)(
       const { windowId } = first ? service.reset(first.windowId) : service.start();
       finish();
       expect((await pending).kind).toBe('partial');
-      const zero = { shell: 0, draw: 0, participant: 0 };
+      const zero = { shell: 0, draw: 0, roster: 0 };
       expect(service.read(windowId, false).shardCache).toEqual({ reads: 0, reused: zero, transferred: zero });
       expect((await read()).kind).toBe('partial');
       expect(service.read(windowId, true).shardCache).toEqual({
         reads: 1,
         reused: zero,
-        transferred: { shell: 1, draw: 1, participant: 0 },
+        transferred: { shell: 1, draw: 1, roster: 0 },
       });
     } finally {
       service.onModuleDestroy();

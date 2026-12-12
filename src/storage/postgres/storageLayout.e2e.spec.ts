@@ -6,12 +6,12 @@ import { PostgresProjectionOutboxStorage } from './postgres-projection-outbox.st
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 
 /**
- * The storage-layout seam (migration 061) against a REAL Postgres: `tournament_document()` and `tournament_shell()`,
- * which every whole-record read now selects through, and the per-tournament layout table.
+ * The storage-layout seam (migrations 061 and 071) against a REAL Postgres: the whole-record reads
+ * (`readTournamentRows`), `tournament_shell()` for the light metadata reads, and the per-tournament layout table.
  *
  * What it proves: in the `document` layout the seam changes nothing (every read returns the stored record, byte for
- * byte), the planner inlines both functions (no function call per row), and a tournament with no layout row is in
- * `document`. A mocked pool cannot show any of that.
+ * byte), the planner inlines `tournament_shell()` (no function call per row), and a tournament with no layout row is
+ * in `document`. A mocked pool cannot show any of that.
  *
  * Opt-in: skipped unless STORAGE_LAYOUT_DB_TESTS=true (CI's full-suite step sets it). Built from the migration files in a
  * scratch schema, so no real `tournaments` row is in reach:
@@ -57,6 +57,9 @@ d('storage-layout seam (real Postgres)', () => {
       '001-initial-schema.sql',
       '042-add-tournament-owner-epoch.sql',
       '061-tournament-storage-layout.sql',
+      '062-tournament-shards.sql',
+      '067-shard-cache-revisions.sql',
+      '071-shard-participants-row.sql',
     ]) {
       await pool.query(migration(file));
     }
@@ -74,8 +77,8 @@ d('storage-layout seam (real Postgres)', () => {
     await pool.query('TRUNCATE tournaments, tournament_storage_layout');
   });
 
-  it('061 is idempotent', async () => {
-    await pool.query(migration('061-tournament-storage-layout.sql'));
+  it('071 is idempotent', async () => {
+    await pool.query(migration('071-shard-participants-row.sql'));
   });
 
   it('every whole-record read returns the stored record unchanged in the document layout', async () => {
@@ -97,14 +100,10 @@ d('storage-layout seam (real Postgres)', () => {
     expect(result.tournamentRecord).toEqual(stored);
   });
 
-  it('the planner inlines both seam functions', async () => {
+  it('the planner inlines the shell seam function', async () => {
     const plan = async (sql: string) =>
       (await pool.query(`EXPLAIN (VERBOSE, FORMAT TEXT) ${sql}`)).rows.map((r) => r['QUERY PLAN']).join('\n');
 
-    const document = await plan(
-      "SELECT tournament_document(tournament_id, data) FROM tournaments WHERE tournament_id = 't'",
-    );
-    expect(document).not.toMatch(/tournament_document/);
     const shell = await plan(
       "SELECT shell->'extensions' FROM tournaments, tournament_shell(tournament_id, data) AS shell WHERE tournament_id = 't'",
     );
