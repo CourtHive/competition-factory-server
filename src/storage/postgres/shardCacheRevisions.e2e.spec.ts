@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Pool } from 'pg';
 
-const partTables = ['tournament_shells', 'draw_definitions', 'tournament_participants'];
+const partTables = ['tournament_shells', 'draw_definitions', 'tournament_rosters'];
+// 067 ran on 062's layout, which stored one row per participant until 071.
+const legacyTables = ['tournament_shells', 'draw_definitions', 'tournament_participants'];
 const sql = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 const migration = sql('migrations/067-shard-cache-revisions.sql');
 const fixture = (id: string) => ({
@@ -24,24 +26,26 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
       : db.query('SELECT set_tournament_storage_layout($1,$2)', [id, kind]);
   const insert = (id: string) =>
     db.query('INSERT INTO tournaments(tournament_id,data) VALUES ($1,$2)', [id, fixture(id)]);
-  const versions = async (id: string) =>
+  const versions = async (id: string, participants = "SELECT 'p', cache_revision FROM tournament_rosters") =>
     (
       await db.query(
         `SELECT 's' AS part, cache_revision AS rev FROM tournament_shells WHERE tournament_id=$1
         UNION ALL SELECT 'd' || ord, cache_revision FROM draw_definitions WHERE tournament_id=$1
-        UNION ALL SELECT 'p' || ord, cache_revision FROM tournament_participants WHERE tournament_id=$1 ORDER BY part`,
+        UNION ALL ${participants} WHERE tournament_id=$1 ORDER BY part`,
         [id],
       )
     ).rows;
+  const legacyVersions = (id: string) => versions(id, "SELECT 'p' || ord, cache_revision FROM tournament_participants");
   const heaps = async () =>
     (
       await db.query(
         `SELECT relname, pg_relation_filenode(oid) AS node FROM pg_class
     WHERE relnamespace = $1::regnamespace AND relname = ANY($2) ORDER BY relname`,
-        [schema, partTables],
+        [schema, legacyTables],
       )
     ).rows;
-  let preMigrationHeaps: unknown;
+  // What 067 did to 062's layout, observed before 071 replaced the per-participant rows.
+  const legacy: Record<string, any> = {};
 
   beforeAll(async () => {
     db = new Pool({
@@ -64,8 +68,20 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
     await installDualWriteLayout(db);
     await insert('old');
     await layout('old', 'sharded');
-    preMigrationHeaps = await heaps();
+    legacy.heaps = await heaps();
     await db.query(migration);
+    legacy.before = await legacyVersions('old');
+    legacy.attrs = (
+      await db.query(
+        `SELECT atthasmissing, atthasdef FROM pg_attribute
+      WHERE attname='cache_revision' AND attrelid = ANY($1::regclass[])`,
+        [legacyTables],
+      )
+    ).rows;
+    await db.query(migration);
+    legacy.rerun = await legacyVersions('old');
+    legacy.heapsAfter = await heaps();
+    await db.query(sql('migrations/071-shard-participants-row.sql'));
   });
   afterAll(async () => {
     try {
@@ -75,20 +91,26 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
     }
   });
 
-  it('makes preexisting rows retainable by physical key without rewriting any heap or retaining an insert default', async () => {
-    const before = await versions('old');
+  it('makes preexisting rows retainable by physical key without rewriting any heap or retaining an insert default', () => {
+    const { before } = legacy;
     expect(before).toHaveLength(5);
     expect(before.every((r) => typeof r.rev === 'string')).toBe(true);
     expect(new Set(before.map((r) => r.rev)).size).toBe(3);
-    const attrs = await db.query(
-      `SELECT atthasmissing, atthasdef FROM pg_attribute
-      WHERE attname='cache_revision' AND attrelid = ANY($1::regclass[])`,
-      [partTables],
+    expect(legacy.attrs).toEqual(legacyTables.map(() => ({ atthasmissing: true, atthasdef: false })));
+    expect(legacy.rerun).toEqual(before);
+    expect(legacy.heapsAfter).toEqual(legacy.heaps);
+  });
+
+  it('071 keeps the shell and draw revisions and stamps the one participants row', async () => {
+    const after = await versions('old');
+    expect(after.filter((row) => row.part !== 'p')).toEqual(legacy.before.filter((row) => !row.part.startsWith('p')));
+    const roster = after.find((row) => row.part === 'p');
+    expect(typeof roster.rev).toBe('string');
+    expect(legacy.before.map((row) => row.rev)).not.toContain(roster.rev);
+    const { rows } = await db.query(
+      "SELECT participants, (SELECT data->'participants' FROM tournaments WHERE tournament_id='old') AS record FROM tournament_rosters WHERE tournament_id='old'",
     );
-    expect(attrs.rows).toEqual(partTables.map(() => ({ atthasmissing: true, atthasdef: false })));
-    await db.query(migration);
-    expect(await versions('old')).toEqual(before);
-    expect(await heaps()).toEqual(preMigrationHeaps);
+    expect(rows[0].participants).toEqual(rows[0].record);
   });
 
   it('runs physical row triggers only for inserts and changed parts, including with retention off', async () => {
@@ -109,7 +131,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
       expect(await events()).toEqual([]);
       await setDualWriteLayout(client, 'changes');
       const created = await events();
-      expect(created).toHaveLength(5);
+      expect(created).toHaveLength(4);
       expect(created.every((row) => row.action === 'INSERT')).toBe(true);
       await save('data');
       expect(await events()).toEqual([]);
@@ -118,7 +140,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
       expect(
         (
           await client.query(
-            "SELECT tournament_reassemble('changes')=data AS ok FROM tournaments WHERE tournament_id='changes'",
+            "SELECT tournament_shards_match('changes', data) AS ok FROM tournaments WHERE tournament_id='changes'",
           )
         ).rows[0].ok,
       ).toBe(true);
@@ -132,7 +154,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
     await insert('peer');
     await layout('peer', 'sharded');
     const originals = await versions('peer');
-    expect(new Set(originals.map((r) => r.rev)).size).toBe(5);
+    expect(new Set(originals.map((r) => r.rev)).size).toBe(4);
     const client = await db.connect();
     const original = originals.find((r) => r.part === 'd0').rev;
     const edit = async (name: string) =>
@@ -216,7 +238,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard cache rev
       await second.query('COMMIT');
       expect((await db.query(versionSql, [id])).rows[0]).toEqual(secondRow);
       expect(
-        (await db.query('SELECT tournament_reassemble($1)=data AS ok FROM tournaments WHERE tournament_id=$1', [id]))
+        (await db.query('SELECT tournament_shards_match($1, data) AS ok FROM tournaments WHERE tournament_id=$1', [id]))
           .rows[0].ok,
       ).toBe(true);
     } finally {

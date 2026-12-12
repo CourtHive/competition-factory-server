@@ -26,6 +26,10 @@ describe('durable command uses one connection through the storage facade', () =>
     '047-add-calendar-tournaments.sql',
     '054-command-receipts.sql',
     '061-tournament-storage-layout.sql',
+    '062-tournament-shards.sql',
+    '067-shard-cache-revisions.sql',
+    '068-shards-are-the-record.sql',
+    '071-shard-participants-row.sql',
   ];
   let admin: Pool;
   let pool: Pool;

@@ -65,16 +65,11 @@ interface DrawRow {
   ambiguous?: boolean;
 }
 
-interface ParticipantRow {
-  ord: number;
-  participant_id: string;
-  participant: Participant;
-}
-
 interface PhysicalRow {
   shell: Tournament;
   draws: DrawRow[];
-  roster: ParticipantRow[] | null;
+  /** The tournament's participants row: its whole `participants` array, or null when it has none. */
+  roster: Participant[] | null;
   parent_revision: string | null;
   updated_at: Date | string | null;
 }
@@ -92,19 +87,16 @@ const siblingAmbiguity = `EXISTS (SELECT 1 FROM draw_definitions other
   WHERE other.tournament_id = selected.tournament_id AND other.draw_id = selected.draw_id
     AND other.event_ord <> selected.event_ord) AS ambiguous`;
 
-const roster = `(SELECT json_agg(p ORDER BY p.ord) FROM (
-  SELECT ord, participant_id, participant FROM tournament_participants WHERE tournament_id = t.tournament_id
-) p)`;
+// The participants row: one row per tournament, whole.
+const roster = `(SELECT r.participants FROM tournament_rosters r WHERE r.tournament_id = t.tournament_id)`;
 
-// A hit returns only its physical ordinal. The UUID covers the complete row (including its
-// indexed identity). The array of live rows is still selected and ordered on every request.
-const conditionalRoster = `(SELECT json_agg(
-  CASE WHEN revisions.active AND p.cache_revision = hints.token THEN to_json(p.ord) ELSE json_build_object(
-    'ord', p.ord, 'participant_id', p.participant_id, 'token', CASE WHEN revisions.active THEN p.cache_revision END, 'body', p.participant::text
-  ) END ORDER BY p.ord)
-  FROM tournament_participants p
-  LEFT JOIN unnest($5::int[], $6::uuid[]) hints(ord, token) ON hints.ord = p.ord
-  WHERE p.tournament_id = t.tournament_id)`;
+// As the shell: a hit returns no body. `has_roster` tells a hit from a tournament without a participants row.
+const conditionalRoster = `CASE WHEN revisions.active THEN r.cache_revision::text END AS roster_token,
+                 CASE WHEN revisions.active AND r.cache_revision = $5::uuid THEN NULL ELSE r.participants::text END AS roster_body,
+                 r.tournament_id IS NOT NULL AS has_roster`;
+const coldRoster = `CASE WHEN revisions.active THEN r.cache_revision::text END AS roster_token,
+                 r.participants::text AS roster_body, r.tournament_id IS NOT NULL AS has_roster`;
+const noRoster = 'NULL::text AS roster_token, NULL::text AS roster_body, false AS has_roster';
 
 const conditionalShell = `CASE WHEN revisions.active THEN s.cache_revision::text END AS shell_token,
                  CASE WHEN revisions.active AND s.cache_revision = $3::uuid THEN NULL ELSE s.shell::text END AS shell_body`;
@@ -118,13 +110,6 @@ const conditionalDraw = `CASE WHEN revisions.active THEN selected.cache_revision
 const revisionGate = `/* conditional physical footprint */ WITH revision_gate AS MATERIALIZED (
   SELECT ${ACTIVE_SHARD_CACHE_REVISIONS_SQL} AND pg_current_xact_id_if_assigned() IS NULL AS active
 ) `;
-
-const coldRosterJoin = ` CROSS JOIN LATERAL (
-              SELECT json_agg(json_build_object('ord', p.ord, 'participant_id', p.participant_id,
-                         'token', CASE WHEN revisions.active THEN p.cache_revision END) ORDER BY p.ord) AS roster,
-                     string_agg(p.participant::text, chr(30) ORDER BY p.ord) AS participant_bodies
-                FROM tournament_participants p WHERE p.tournament_id = t.tournament_id
-            ) people`;
 
 // Empty hints make every row a miss. Transfer body text separately from its metadata so PostgreSQL
 // does not quote each body as a nested JSON string. Both aggregates use the same physical key order.
@@ -143,10 +128,17 @@ function selectParts(scope: Scope, mode: ReadMode = 'plain', authoritative = fal
     : conditional
       ? conditionalShell
       : 's.shell';
-  const selectedRoster = scope === 'draw' ? 'NULL' : conditional ? conditionalRoster : roster;
-  const collections = cold
-    ? `parts.draws, parts.draw_bodies, ${scope === 'draw' ? 'NULL AS roster, NULL::text AS participant_bodies' : 'people.roster, people.participant_bodies'}`
-    : `parts.draws, ${selectedRoster} AS roster`;
+  const rosterColumns =
+    scope === 'draw'
+      ? conditional
+        ? noRoster
+        : 'NULL AS roster'
+      : cold
+        ? coldRoster
+        : conditional
+          ? conditionalRoster
+          : `${roster} AS roster`;
+  const collections = `parts.draws${cold ? ', parts.draw_bodies' : ''}, ${rosterColumns}`;
   const drawColumns = cold
     ? `draw, CASE WHEN revisions.active THEN selected.cache_revision END AS token, ${event ? siblingAmbiguity : 'false AS ambiguous'}`
     : `${conditional ? conditionalDraw : 'draw'} ${event ? ', ' + siblingAmbiguity : ''}`;
@@ -161,9 +153,9 @@ function selectParts(scope: Scope, mode: ReadMode = 'plain', authoritative = fal
                 SELECT event_id, event_ord, draw_id, ord, ${drawColumns}
                   FROM draw_definitions selected
                  WHERE tournament_id = t.tournament_id
-                   AND ${event ? 'event_ord = ' + eventOrdinal(mode === 'hinted' ? '$7' : '$3') : 'draw_id = ANY($2::text[])'}
+                   AND ${event ? 'event_ord = ' + eventOrdinal(mode === 'hinted' ? '$6' : '$3') : 'draw_id = ANY($2::text[])'}
               ) d HAVING count(*) > 0
-            ) parts${cold && scope !== 'draw' ? coldRosterJoin : ''}
+            ) parts${conditional && scope !== 'draw' ? ' LEFT JOIN tournament_rosters r ON r.tournament_id = t.tournament_id' : ''}
            WHERE t.tournament_id = $1${authoritative ? ' AND t.data IS NULL' : ''}
              AND ${ACTIVE_SHARD_SYNC_SQL}${conditional ? ' AND NOT pg_catalog.pg_is_in_recovery()' : ''}`;
 }
@@ -196,27 +188,24 @@ function installDraws(record: Tournament, rows: DrawRow[], request: PhysicalFoot
   return request.footprint.drawIds.every((id) => seen.has(id));
 }
 
-function installRoster(record: Tournament, rows: ParticipantRow[], scope: Scope): boolean {
-  if (rows.length && !Array.isArray(record.participants)) return false;
+function installRoster(record: Tournament, participants: Participant[] | null, scope: Scope): boolean {
+  // The participants row exists exactly when the shell has `participants: []` (migration 071). A draw-only read
+  // does not load it.
+  if (scope !== 'draw' && (participants !== null) !== Array.isArray(record.participants)) return false;
+  if (participants !== null && !Array.isArray(participants)) return false;
+  const roster = participants ?? [];
   const ids = new Set<string>();
-  const participants: Participant[] = [];
-  for (const { ord, participant_id, participant } of rows) {
-    if (
-      ord !== participants.length ||
-      !named(participant_id) ||
-      participant?.participantId !== participant_id ||
-      ids.has(participant_id)
-    )
-      return false;
-    ids.add(participant_id);
-    participants.push(participant);
+  for (const participant of roster) {
+    const participantId = participant?.participantId;
+    if (!named(participantId) || ids.has(participantId)) return false;
+    ids.add(participantId);
   }
-  for (const { individualParticipantIds: members } of participants) {
+  for (const { individualParticipantIds: members } of roster) {
     if (members !== undefined && (!Array.isArray(members) || members.some((id) => !ids.has(id)))) return false;
   }
   if (scope !== 'draw') {
-    // These explicit links can disprove roster completeness. The complete physical roster supplies
-    // the rest (including references in extension values/keys); do not infer a closure from entries.
+    // These explicit links can disprove roster completeness. The complete participants row supplies the rest
+    // (including references in extension values/keys); do not infer a closure from entries.
     const hasEntries = (element: { entries?: { participantId?: string }[] }) =>
       element.entries === undefined ||
       (Array.isArray(element.entries) && element.entries.every((entry) => ids.has(entry?.participantId ?? '')));
@@ -224,7 +213,7 @@ function installRoster(record: Tournament, rows: ParticipantRow[], scope: Scope)
       return false;
   }
   // The factory's 'participants' projection preserves an absent roster; its draw-only reduction installs [].
-  if (scope !== 'eventDraws' || record.participants !== undefined) record.participants = participants;
+  if (scope !== 'eventDraws' || record.participants !== undefined) record.participants = roster;
   return true;
 }
 
@@ -244,7 +233,7 @@ function assemble(
     !emptyShard(record.participants)
   )
     return { kind: 'fallback', reason: 'invalid-shards' };
-  if (!installDraws(record, row.draws, request, scope) || !installRoster(record, row.roster ?? [], scope))
+  if (!installDraws(record, row.draws, request, scope) || !installRoster(record, row.roster, scope))
     return { kind: 'fallback', reason: 'invalid-shards' };
   const drawLocations = Object.fromEntries(
     row.draws.map(({ draw_id, event_id, event_ord, ord }) => [
@@ -277,33 +266,26 @@ interface ConditionalRow extends Pick<PhysicalRow, 'updated_at' | 'parent_revisi
   shell_token: string | null;
   shell_body: string | null;
   draws: (Omit<DrawRow, 'draw'> & WireBody)[];
-  roster: (number | (Omit<ParticipantRow, 'participant'> & WireBody))[] | null;
+  roster_token: string | null;
+  roster_body: string | null;
+  has_roster: boolean;
 }
 
 function hintArgs(request: PhysicalFootprintRequest, scope: Scope, snapshot: ShardBodySnapshot): unknown[] {
   const drawTokens: Record<string, string> = {};
   for (const [key, handle] of snapshot.draws) drawTokens[key] = handle.token;
   const args: unknown[] = [request.tournamentId, request.footprint.drawIds, snapshot.shell?.token ?? null, drawTokens];
-  if (scope !== 'draw') {
-    const ordinals: number[] = [],
-      tokens: string[] = [];
-    for (const [ord, handle] of snapshot.participants) {
-      ordinals.push(ord);
-      tokens.push(handle.token);
-    }
-    args.push(ordinals, tokens);
-  }
+  if (scope !== 'draw') args.push(snapshot.roster?.token ?? null);
   if (scope === 'eventDraws') args.push(request.footprint.eventIds[0]);
   return args;
 }
 
 // JSONB text escapes U+001E in strings and its emitted whitespace cannot contain U+001E.
 // The separator therefore identifies boundaries even when original user data contains that character.
-function attachColdBodies(rows: (WireBody | number)[] | null, text: string | null) {
+function attachColdBodies(rows: WireBody[] | null, text: string | null) {
   const bodies = text === null ? [] : text.split('\u001e');
   if (bodies.length !== (rows?.length ?? 0)) throw new Error('Mismatched physical body count');
   rows?.forEach((row, index) => {
-    if (typeof row === 'number') throw new Error('Unexpected physical hit on cold read');
     row.body = bodies[index];
   });
 }
@@ -314,21 +296,15 @@ async function selectConditionalRow(
   scope: Scope,
   snapshot: ShardBodySnapshot,
 ): Promise<ConditionalRow | undefined> {
-  if (snapshot.shell || snapshot.draws.size || snapshot.participants.size) {
+  if (snapshot.shell || snapshot.draws.size || snapshot.roster) {
     const result = await pool.query<ConditionalRow>(selectParts(scope, 'hinted'), hintArgs(request, scope, snapshot));
     return result.rows[0];
   }
   const args = [request.tournamentId, request.footprint.drawIds];
   if (scope === 'eventDraws') args.push(request.footprint.eventIds[0]);
-  const result = await pool.query<ConditionalRow & { draw_bodies: string; participant_bodies: string | null }>(
-    selectParts(scope, 'cold'),
-    args,
-  );
+  const result = await pool.query<ConditionalRow & { draw_bodies: string }>(selectParts(scope, 'cold'), args);
   const row = result.rows[0];
-  if (row) {
-    attachColdBodies(row.draws, row.draw_bodies);
-    attachColdBodies(row.roster, row.participant_bodies);
-  }
+  if (row) attachColdBodies(row.draws, row.draw_bodies);
   return row;
 }
 
@@ -341,8 +317,8 @@ async function conditionalRead(
   const { tournamentId, footprint } = request;
   const snapshot = cache.snapshot(tournamentId, footprint.drawIds, footprint.eventIds[0], scope !== 'draw');
   const pending: { location: ShardBodyLocation; token: string; text: string }[] = [];
-  const hits = { shell: 0, draw: 0, participant: 0 },
-    loaded = { shell: 0, draw: 0, participant: 0 };
+  const hits = { shell: 0, draw: 0, roster: 0 },
+    loaded = { shell: 0, draw: 0, roster: 0 };
   function decode<T>(
     text: string | null,
     token: string | null,
@@ -389,21 +365,9 @@ async function conditionalRead(
         draw,
       };
     });
-    const roster =
-      row.roster?.map((p) => {
-        if (typeof p === 'number') {
-          const handle = snapshot.participants.get(p);
-          if (!handle) throw new Error('Physical participant hit without its validated snapshot handle');
-          const participant = handle.parse<Participant>();
-          hits.participant++;
-          return { ord: p, participant_id: participant.participantId, participant };
-        }
-        return {
-          ord: p.ord,
-          participant_id: p.participant_id,
-          participant: decode<Participant>(p.body, p.token, { kind: 'participant', ord: p.ord }),
-        };
-      }) ?? null;
+    const roster = row.has_roster
+      ? decode<Participant[]>(row.roster_body, row.roster_token, { kind: 'roster' }, snapshot.roster)
+      : null;
     result = assemble(
       { shell, draws, roster, updated_at: row.updated_at, parent_revision: row.parent_revision },
       request,

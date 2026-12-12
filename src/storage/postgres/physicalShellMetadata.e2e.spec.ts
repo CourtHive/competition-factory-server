@@ -42,7 +42,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical author
       'migrations/042-add-tournament-owner-epoch.sql',
       'migrations/061-tournament-storage-layout.sql',
       'migrations/062-tournament-shards.sql',
+      'migrations/067-shard-cache-revisions.sql',
       'migrations/068-shards-are-the-record.sql',
+      'migrations/071-shard-participants-row.sql',
       '../../scripts/sharding/enable-record-sharding.sql',
     ]) {
       await pool.query(readFileSync(join(__dirname, file), 'utf8'));

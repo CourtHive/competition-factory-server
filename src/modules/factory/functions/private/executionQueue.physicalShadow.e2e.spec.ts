@@ -9,6 +9,8 @@ import { PostgresProviderStorage } from 'src/storage/postgres/postgres-provider.
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import * as physical from 'src/storage/postgres/physicalFootprintReader';
 import { operatorScorePrecondition } from '../../../operator/scoreRequest';
+import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
+import { returnTournamentToDocument } from 'src/storage/postgres/returnToDocument';
 import { commandTransaction } from 'src/storage/postgres/commandTransaction';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
 import { mocksEngine, tournamentEngine } from 'competition-factory';
@@ -50,13 +52,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
   }
 
   async function settled() {
-    const {
-      rows: [parent],
-    } = await peer.query(
-      // Through the seam every reader uses: since 068 a sharded tournament's record is its shards and `data` is NULL.
-      'SELECT tournament_document(tournament_id, data) AS data FROM tournaments WHERE tournament_id=$1',
-      [tournamentId],
-    );
+    // Through the reader every whole-record read uses: since 068 a sharded tournament's record is its rows.
+    const [parent] = await readTournamentRows(peer, [tournamentId]);
     const { rows } = await peer.query(
       'SELECT tournament_id, op, table_name, row_key, row_data, topic, snapshot_id FROM projection_queue ORDER BY seq',
     );
@@ -103,7 +100,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       '055-projection-snapshot-id-and-requests',
       '061-tournament-storage-layout',
       '062-tournament-shards',
+      '067-shard-cache-revisions',
       '068-shards-are-the-record',
+      '071-shard-participants-row',
     ];
     for (const name of migrations)
       await pool.query(
@@ -201,13 +200,13 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('durable physica
       client.release();
 
       if (mode === 'unsampled') vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
-      if (mode === 'document') await pool.query("SELECT set_tournament_storage_layout($1,'document')", [tournamentId]);
+      if (mode === 'document') await returnTournamentToDocument(pool, tournamentId);
       if (mode === 'divergent') {
         // Falsification: change only a physical draw at the SAME parent revision. The diagnostic must
         // see the injected difference; the client, parent, and durable projection must stay authoritative.
         // Shards can differ from the record only in the 062 dual-write state, where `data` is still the record:
         // once the shards are the record (068) the authoritative fetch reads the same edited draw.
-        await pool.query("SELECT set_tournament_storage_layout($1,'document')", [tournamentId]);
+        await returnTournamentToDocument(pool, tournamentId);
         await setDualWriteLayout(pool, tournamentId);
         await pool.query(
           "UPDATE draw_definitions SET draw = draw || jsonb_build_object('drawName', 'only-on-shadow') WHERE tournament_id=$1 AND draw_id=$2",

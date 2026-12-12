@@ -169,7 +169,9 @@ describe('PostgresTournamentStorage — serverUpdatedAt', () => {
   });
 
   it('a fetch returns it beside each record', async () => {
-    pool.query.mockResolvedValue({ rows: [{ tournament_id: 't-1', data: record(), updated_at: writtenAt }] });
+    pool.query.mockResolvedValue({
+      rows: [{ tournament_id: 't-1', kind: 't', body: record(), updated_at: writtenAt, record_revision: 'r' }],
+    });
     const result: any = await storage.fetchTournamentRecords({ tournamentId: 't-1' });
     expect(result.serverUpdatedAt).toEqual({ 't-1': writtenAt.toISOString() });
   });

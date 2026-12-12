@@ -49,6 +49,10 @@ const MIGRATIONS = [
   '054-command-receipts.sql',
   '055-projection-snapshot-id-and-requests.sql',
   '061-tournament-storage-layout.sql',
+  '062-tournament-shards.sql',
+  '067-shard-cache-revisions.sql',
+  '068-shards-are-the-record.sql',
+  '071-shard-participants-row.sql',
 ];
 
 describe('AdminTournamentMoveService — move a tournament between providers', () => {

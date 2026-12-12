@@ -8,12 +8,12 @@ export interface ShardBodyHandle {
 export type ShardBodyLocation =
   | { kind: 'shell' }
   | { kind: 'draw'; eventOrd: number; ord: number; eventId: string; drawId: string }
-  | { kind: 'participant'; ord: number };
+  | { kind: 'roster' };
 
 export interface ShardBodySnapshot {
   readonly shell?: ShardBodyHandle;
   readonly draws: ReadonlyMap<string, ShardBodyHandle>;
-  readonly participants: ReadonlyMap<number, ShardBodyHandle>;
+  readonly roster?: ShardBodyHandle;
   release(): void;
 }
 
@@ -23,7 +23,6 @@ export function drawBodyKey(eventOrd: number, ord: number): string {
 
 const emptySnapshot: ShardBodySnapshot = {
   draws: new Map(),
-  participants: new Map(),
   release() {},
 };
 
@@ -39,7 +38,7 @@ interface TournamentEntries {
   readonly id: string;
   shell?: Entry;
   draws: Map<string, Entry>;
-  participants: Map<number, Entry>;
+  roster?: Entry;
 }
 
 interface Entry {
@@ -84,8 +83,8 @@ export class ShardBodyCache {
     this.recency.delete(entry);
     if (location.kind === 'shell') index.shell = undefined;
     else if (location.kind === 'draw') index.draws.delete(entry.drawKey);
-    else index.participants.delete(location.ord);
-    if (!index.shell && !index.draws.size && !index.participants.size) this.tournaments.delete(index.id);
+    else index.roster = undefined;
+    if (!index.shell && !index.draws.size && !index.roster) this.tournaments.delete(index.id);
     if (!entry.pins) this.charged -= entry.bytes;
   }
 
@@ -98,7 +97,7 @@ export class ShardBodyCache {
     if (location.kind === 'draw') {
       prior = index?.draws.get(drawKey);
       keyUnits += drawKey.length + location.eventId.length + location.drawId.length;
-    } else if (location.kind === 'participant') prior = index?.participants.get(location.ord);
+    } else if (location.kind === 'roster') prior = index?.roster;
     else prior = index?.shell;
 
     if (prior?.token === token) return; // concurrent fills for the identical physical row version
@@ -117,7 +116,7 @@ export class ShardBodyCache {
     // Removal/eviction above can unlink the last entry of this very tournament.
     index = this.tournaments.get(tournamentId);
     if (!index) {
-      index = { id: ownString(tournamentId), draws: new Map(), participants: new Map() };
+      index = { id: ownString(tournamentId), draws: new Map() };
       this.tournaments.set(index.id, index);
     }
     // A small pooled Buffer could pin a much larger slab. Give each body its own exact-sized backing store.
@@ -134,10 +133,10 @@ export class ShardBodyCache {
           }
         : location.kind === 'shell'
           ? { kind: 'shell' }
-          : { kind: 'participant', ord: location.ord };
+          : { kind: 'roster' };
     const entry: Entry = { index, location: owned, drawKey, token: ownString(token), body, bytes, pins: 0 };
     if (owned.kind === 'draw') index.draws.set(drawKey, entry);
-    else if (owned.kind === 'participant') index.participants.set(owned.ord, entry);
+    else if (owned.kind === 'roster') index.roster = entry;
     else index.shell = entry;
     this.recency.add(entry);
     this.charged += bytes;
@@ -182,7 +181,7 @@ export class ShardBodyCache {
     tournamentId: string,
     drawIds: readonly string[],
     eventId: string | undefined,
-    includeParticipants: boolean,
+    includeRoster: boolean,
   ): ShardBodySnapshot {
     const index = this.tournaments.get(tournamentId);
     if (!index) return emptySnapshot;
@@ -195,23 +194,16 @@ export class ShardBodyCache {
       const handle = this.pin(entry, leases);
       if (handle) draws.set(key, handle);
     }
-    const participants = new Map<number, ShardBodyHandle>();
-    if (includeParticipants) {
-      for (const [ord, entry] of index.participants) {
-        const handle = this.pin(entry, leases);
-        if (handle) participants.set(ord, handle);
-      }
-    }
+    const roster = includeRoster ? this.pin(index.roster, leases) : undefined;
     if (!leases.length) return emptySnapshot;
     return {
       shell,
       draws,
-      participants,
+      roster,
       release() {
         for (const release of leases) release();
         leases.length = 0;
         draws.clear();
-        participants.clear();
       },
     };
   }

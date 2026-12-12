@@ -126,6 +126,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       await setup('pre-067', 0);
       await setup('pre-067-peer', 0, fixture('pre-067-peer', 'different-record'));
       await pool.query(readFileSync(join(__dirname, 'migrations/067-shard-cache-revisions.sql'), 'utf8'));
+      await pool.query(readFileSync(join(__dirname, 'migrations/071-shard-participants-row.sql'), 'utf8'));
     });
 
     afterAll(async () => {
@@ -220,8 +221,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
           ...selectedRoster.map((p) => p.participantName),
         ];
         const counts = measureShardCache(pool);
-        const none = { shell: 0, draw: 0, participant: 0 };
-        const selected = { shell: 1, draw: selectedDraws.length, participant: selectedRoster.length };
+        const none = { shell: 0, draw: 0, roster: 0 };
+        const selected = { shell: 1, draw: selectedDraws.length, roster: includesRoster ? 1 : 0 };
         try {
           const missing = { footprint: { ...request.footprint, drawIds: ['missing'] } };
           const denied = await plain(missing);
@@ -242,24 +243,23 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
           expect(cold.result).toEqual(authority.result);
           expectTransferred(cold.wire, record, names);
           const [row] = JSON.parse(cold.wire);
-          for (const metadata of [...row.draws, ...(row.roster ?? [])]) {
+          for (const metadata of row.draws) {
             for (const field of ['body', 'draw', 'participant']) expect(metadata).not.toHaveProperty(field);
           }
-          expectTransferred(JSON.stringify([row.draws, row.roster]), record, []);
+          expectTransferred(JSON.stringify(row.draws), record, []);
           expect(JSON.parse(row.shell_body).extensions).toEqual([{ name: 'unicode', value }]);
           const parseBodies = (text: string) => text.split('\u001e').map((json) => JSON.parse(json));
           expect(parseBodies(row.draw_bodies)).toEqual(selectedDraws);
           expect(row.draws.map((d) => [d.ord, d.draw_id])).toEqual(
             selectedDraws.map((d) => [draws.indexOf(d), d.drawId]),
           );
+          // The participants row is one body: the whole array, in its stored order.
           if (includesRoster) {
-            expect(parseBodies(row.participant_bodies)).toEqual(selectedRoster);
-            expect(row.roster.map((p) => [p.ord, p.participant_id])).toEqual(
-              selectedRoster.map((p, ord) => [ord, p.participantId]),
-            );
+            expect(JSON.parse(row.roster_body)).toEqual(selectedRoster);
+            expect(row.has_roster).toBe(true);
           } else {
-            expect(row.participant_bodies).toBeNull();
-            expect(row.roster).toBeNull();
+            expect(row.roster_body).toBeNull();
+            expect(row.has_roster).toBe(false);
           }
           expect(counts.snapshot()).toEqual({ reads: 1, transferred: selected, reused: none });
 
@@ -273,7 +273,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       },
     );
 
-    it('keeps empty-hint roster validation and handles a valid empty roster without a body frame', async () => {
+    it('keeps empty-hint roster validation and handles a valid empty roster as one empty participants row', async () => {
       const id = 'framing-empty',
         record = fixture(id);
       record.participants = [];
@@ -292,12 +292,12 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
         expect(valid).toMatchObject({ kind: 'partial', tournamentRecord: record });
         const cold = await traceRead(pool, read);
         expect(cold.result).toEqual(valid);
-        expect(JSON.parse(cold.wire)[0].participant_bodies).toBeNull();
+        expect(JSON.parse(cold.wire)[0].roster_body).toBe('[]');
         expectTransferred(cold.wire, record, bodyNames(record));
         const hot = await traceRead(pool, read);
         expect(hot.result).toEqual(valid);
         expectTransferred(hot.wire, record, []);
-        const parts = { shell: 1, draw: 2, participant: 0 };
+        const parts = { shell: 1, draw: 2, roster: 1 };
         expect(counts.snapshot()).toEqual({ reads: 2, transferred: parts, reused: parts });
       } finally {
         counts.close();
@@ -310,8 +310,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       record.participants.push({ participantId: 'r', participantName: 'player-r-body-before' });
       const { read } = await setup(id, 1_000_000, record);
       const counts = measureShardCache(pool);
-      const none = { shell: 0, draw: 0, participant: 0 };
-      const parts = { shell: 1, draw: 2, participant: 3 };
+      const none = { shell: 0, draw: 0, roster: 0 };
+      const parts = { shell: 1, draw: 2, roster: 1 };
       try {
         expect(counts.snapshot()).toEqual({ reads: 0, reused: none, transferred: none });
         const cold = await observed(pool, read);
@@ -368,15 +368,16 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       const first = await partial(read);
       let previous = recordRevision(first.tournamentRecord);
       expect(previous).toBe(await fullRevision(storage, id));
+      // A participant change transfers the participants row: every participant's body, in one row.
       for (const change of [
-        () => (record.participants[0].participantName += '-changed'),
-        () => (record.events[0].drawDefinitions[1].drawName += '-changed'),
-        () => (record.tournamentName += '-changed'),
+        () => [(record.participants[0].participantName += '-changed'), record.participants[1].participantName],
+        () => [(record.events[0].drawDefinitions[1].drawName += '-changed')],
+        () => [(record.tournamentName += '-changed')],
       ]) {
-        const marker = change();
+        const markers = change();
         await update(record);
         const result = await observed(pool, read);
-        expectTransferred(result.wire, record, [marker]);
+        expectTransferred(result.wire, record, markers);
         expect(result.tournamentRecord).toEqual(record);
         expect(result.previousServerUpdatedAt).toBe(first.previousServerUpdatedAt);
         const revision = recordRevision(result.tournamentRecord);
@@ -402,8 +403,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       const storage = adapter(pool, [id, otherId].join(','), 1_000_000);
       const read = storage.readerForTournament(id)!;
       const readOther = storage.readerForTournament(otherId)!;
+      // 067's fast default gave both tournaments' shells one token; 071 stamped each participants row afresh.
       const { rows: tokens } = await peer.query(
-        'SELECT DISTINCT cache_revision FROM tournament_participants WHERE tournament_id = ANY($1)',
+        'SELECT DISTINCT cache_revision FROM tournament_shells WHERE tournament_id = ANY($1)',
         [[id, otherId]],
       );
       expect(tokens).toEqual([{ cache_revision: expect.any(String) }]);
@@ -418,7 +420,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       record.participants[1].participantName += '-edited';
       await update(record);
       const changed = await observed(pool, read);
-      expectTransferred(changed.wire, record, [record.participants[1].participantName]);
+      expectTransferred(
+        changed.wire,
+        record,
+        record.participants.map((p) => p.participantName),
+      );
       expect(changed.tournamentRecord).toEqual(record);
       const untouched = await observed(pool, readOther);
       expectTransferred(untouched.wire, other, []);
@@ -437,11 +443,14 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       record.participants.push({ ...lastPlayer, participantName: 'restored-player' });
       await update(record);
       const restored = await observed(pool, read);
-      expectTransferred(restored.wire, record, ['restored-draw', 'restored-player']);
+      expectTransferred(restored.wire, record, [
+        'restored-draw',
+        record.participants[0].participantName,
+        'restored-player',
+      ]);
       expect(restored.tournamentRecord).toEqual(record);
-      // A complete roster is required for the entries in draw a; a cached participant cannot fill
-      // a physical hole. The nonterminal ordinal also leaves an independently visible gap.
-      await peer.query("DELETE FROM tournament_participants WHERE tournament_id=$1 AND participant_id='p'", [
+      // A complete roster is required for the entries in draw a; a participants row without p cannot serve them.
+      await peer.query('UPDATE tournament_rosters SET participants = participants - 0 WHERE tournament_id=$1', [
         record.tournamentId,
       ]);
       expect((await read(all)).kind).toBe('fallback');
@@ -609,9 +618,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
         edit: (r: RecordFixture) => (r.events[0].drawDefinitions[0].drawName += '-peer'),
       },
       {
-        relation: 'tournament_participants',
-        field: "participant->>'participantName'",
-        where: ' AND ord=0',
+        relation: 'tournament_rosters',
+        field: "participants->0->>'participantName'",
+        where: '',
         edit: (r: RecordFixture) => (r.participants[0].participantName += '-peer'),
       },
     ])(

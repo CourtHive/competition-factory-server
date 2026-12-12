@@ -1,5 +1,6 @@
 import { PostgresProjectionOutboxStorage } from './postgres-projection-outbox.storage';
 import { installDualWriteLayout, setDualWriteLayout } from './testing/dualWriteLayout';
+import { returnEveryShardedTournament, returnTournamentToDocument } from './returnToDocument';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { mocksEngine } from 'competition-factory';
 import { readFileSync } from 'node:fs';
@@ -8,9 +9,10 @@ import { Pool } from 'pg';
 
 /**
  * Migration 068 against a REAL Postgres: for a tournament in the `sharded` layout the shard rows are the record and
- * `tournaments.data` is NULL. Every read reassembles from the shards, every whole-record write lands in the shards, the
- * `owner_epoch` fence still stops a deposed writer before it reaches them, and returning to `document` (one tournament,
- * or all of them through disable-record-sharding.sql) puts the record back into `data`.
+ * `tournaments.data` is NULL. Every read returns the record from its rows (a shell, one participants row and one row
+ * per draw, 071), every whole-record write lands in the shards, the `owner_epoch` fence still stops a deposed writer
+ * before it reaches them, and returning to `document` (one tournament, or all of them before
+ * disable-record-sharding.sql) puts the record, placed by the server and checked row by row, back into `data`.
  *
  * Opt-in: skipped unless STORAGE_LAYOUT_DB_TESTS=true (CI's full-suite step sets it). Built from the migration files in a
  * scratch schema:
@@ -44,7 +46,9 @@ d('shards are the record (real Postgres)', () => {
   const drift = async () =>
     (await pool.query('SELECT tournament_id FROM tournament_shard_drift ORDER BY 1')).rows.map((r) => r.tournament_id);
   const layout = async (id: string, kind: 'document' | 'sharded') =>
-    (await one('SELECT set_tournament_storage_layout($1, $2) AS l', [id, kind])).l;
+    kind === 'document'
+      ? returnTournamentToDocument(pool, id)
+      : (await one('SELECT set_tournament_storage_layout($1, $2) AS l', [id, kind])).l;
   const drawRows = async (id: string) =>
     (
       await pool.query(
@@ -88,6 +92,7 @@ d('shards are the record (real Postgres)', () => {
       '062-tournament-shards.sql',
       '067-shard-cache-revisions.sql',
       '068-shards-are-the-record.sql',
+      '071-shard-participants-row.sql',
     ]) {
       await pool.query(migration(file));
     }
@@ -100,8 +105,8 @@ d('shards are the record (real Postgres)', () => {
     await pool?.end();
   });
 
-  it('068 is idempotent', async () => {
-    await pool.query(migration('068-shards-are-the-record.sql'));
+  it('071 is idempotent', async () => {
+    await pool.query(migration('071-shard-participants-row.sql'));
   });
 
   it('refuses to make the shards the record until enable-record-sharding.sql has run', async () => {
@@ -213,6 +218,35 @@ d('shards are the record (real Postgres)', () => {
       await readsEqual(record);
     });
 
+    it('Postgres never builds the record: returning to document without one is refused, and a wrong one too', async () => {
+      const record = generate();
+      await save(record);
+      await layout(record.tournamentId, 'sharded');
+      await expect(
+        one("SELECT set_tournament_storage_layout($1, 'document') AS l", [record.tournamentId]),
+      ).rejects.toThrow(/are its record/);
+      const wrong = { ...record, participants: record.participants.slice(1) };
+      await expect(
+        one("SELECT set_tournament_storage_layout($1, 'document', $2::jsonb) AS l", [record.tournamentId, wrong]),
+      ).rejects.toThrow(/does not equal its shards/);
+      expect(await stored(record.tournamentId)).toBeNull();
+      await readsEqual(record);
+    });
+
+    it('a sharded tournament is a shell, one participants row and one row per draw', async () => {
+      const record = generate();
+      await save(record);
+      await layout(record.tournamentId, 'sharded');
+      const rows = await one(
+        `SELECT (SELECT count(*)::int FROM tournament_shells WHERE tournament_id = $1) AS shells,
+                (SELECT count(*)::int FROM tournament_rosters WHERE tournament_id = $1) AS rosters,
+                (SELECT count(*)::int FROM draw_definitions WHERE tournament_id = $1) AS draws,
+                (SELECT participants FROM tournament_rosters WHERE tournament_id = $1) AS participants`,
+        [record.tournamentId],
+      );
+      expect(rows).toEqual({ shells: 1, rosters: 1, draws: 2, participants: record.participants });
+    });
+
     it('a tournament sharded before 068 (dual-write) keeps data until it is sharded again', async () => {
       const record = generate();
       await save(record);
@@ -228,29 +262,53 @@ d('shards are the record (real Postgres)', () => {
       await readsEqual(record);
     });
 
-    it('the drift view lists a record in doubt in either state', async () => {
-      const authoritative = generate();
-      await save(authoritative);
-      await layout(authoritative.tournamentId, 'sharded');
+    it.each([
+      [
+        'the shell',
+        'UPDATE tournament_shells SET shell = shell || \'{"tournamentName": "tampered"}\' WHERE tournament_id = $1',
+      ],
+      [
+        'the participants row',
+        'UPDATE tournament_rosters SET participants = participants - 0 WHERE tournament_id = $1',
+      ],
+      [
+        'a draw',
+        'UPDATE draw_definitions SET draw = draw || \'{"drawName": "tampered"}\' WHERE tournament_id = $1 AND ord = 0',
+      ],
+    ])('the drift view finds %s disagreeing with a dual-write record', async (_, tamper) => {
       const dual = generate();
       await save(dual);
       await setDualWriteLayout(pool, dual.tournamentId);
       expect(await drift()).toEqual([]);
+      await pool.query(tamper, [dual.tournamentId]);
+      expect(await drift()).toEqual([dual.tournamentId]);
+      await pool.query('DELETE FROM tournament_storage_layout WHERE tournament_id = $1', [dual.tournamentId]);
+      await pool.query('SELECT drop_tournament_shards($1)', [dual.tournamentId]);
+      await pool.query('DELETE FROM tournaments WHERE tournament_id = $1', [dual.tournamentId]);
+      expect(await drift()).toEqual([]);
+    });
 
-      // Dual-write: a shard that disagrees with its record.
-      await pool.query(
-        'UPDATE draw_definitions SET draw = draw || \'{"drawName": "tampered"}\' WHERE tournament_id = $1 AND ord = 0',
-        [dual.tournamentId],
-      );
-      // Shards as the record: no shell, so nothing to reassemble.
-      await pool.query('DELETE FROM tournament_shells WHERE tournament_id = $1', [authoritative.tournamentId]);
-      expect(await drift()).toEqual([authoritative.tournamentId, dual.tournamentId].sort());
-
-      for (const id of [authoritative.tournamentId, dual.tournamentId]) {
-        await pool.query('DELETE FROM tournament_storage_layout WHERE tournament_id = $1', [id]);
-        await pool.query('SELECT drop_tournament_shards($1)', [id]);
-        await pool.query('DELETE FROM tournaments WHERE tournament_id = $1', [id]);
-      }
+    it.each([
+      ['no shell', 'DELETE FROM tournament_shells WHERE tournament_id = $1'],
+      ['no participants row', 'DELETE FROM tournament_rosters WHERE tournament_id = $1'],
+      [
+        'a draw under the wrong event',
+        "UPDATE draw_definitions SET event_id = 'elsewhere' WHERE tournament_id = $1 AND ord = 0",
+      ],
+      [
+        'a draw whose JSON names another draw',
+        'UPDATE draw_definitions SET draw = draw || \'{"drawId": "other"}\' WHERE tournament_id = $1 AND ord = 0',
+      ],
+    ])('the drift view finds a tournament whose shards are its record with %s', async (_, tamper) => {
+      const authoritative = generate();
+      await save(authoritative);
+      await layout(authoritative.tournamentId, 'sharded');
+      expect(await drift()).toEqual([]);
+      await pool.query(tamper, [authoritative.tournamentId]);
+      expect(await drift()).toEqual([authoritative.tournamentId]);
+      await pool.query('DELETE FROM tournament_storage_layout WHERE tournament_id = $1', [authoritative.tournamentId]);
+      await pool.query('SELECT drop_tournament_shards($1)', [authoritative.tournamentId]);
+      await pool.query('DELETE FROM tournaments WHERE tournament_id = $1', [authoritative.tournamentId]);
       expect(await drift()).toEqual([]);
     });
 
@@ -271,7 +329,7 @@ d('shards are the record (real Postgres)', () => {
       const left = await one(
         `SELECT (SELECT count(*)::int FROM tournament_shells WHERE tournament_id = $1)
               + (SELECT count(*)::int FROM draw_definitions WHERE tournament_id = $1)
-              + (SELECT count(*)::int FROM tournament_participants WHERE tournament_id = $1)
+              + (SELECT count(*)::int FROM tournament_rosters WHERE tournament_id = $1)
               + (SELECT count(*)::int FROM tournament_storage_layout WHERE tournament_id = $1) AS n`,
         [record.tournamentId],
       );
@@ -287,6 +345,9 @@ d('shards are the record (real Postgres)', () => {
         record.tournamentName = 'saved while sharded ' + record.tournamentId;
         await save(record);
       }
+      // Postgres never builds a record: disabling refuses while any tournament's shards are its record.
+      await expect(pool.query(script('disable-record-sharding.sql'))).rejects.toThrow(/run return-sharded-tournaments/);
+      expect(await returnEveryShardedTournament(pool)).toBeGreaterThanOrEqual(2);
       await pool.query(script('disable-record-sharding.sql'));
       for (const record of [a, b]) {
         expect(await stored(record.tournamentId)).toEqual(record);

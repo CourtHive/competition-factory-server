@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 
 import { commandClient } from './commandTransaction';
+import { placeShardedRecords } from './tournamentRows';
 import { PG_POOL } from './postgres.config';
 import {
   FencedEnqueueResult,
@@ -59,10 +60,10 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
 
   async readForProjection(tournamentId: string): Promise<ProjectionSource | undefined> {
     const result = await this.pool.query(
-      'SELECT tournament_document(tournament_id, data) AS data, updated_at::text AS updated_at FROM tournaments WHERE tournament_id = $1',
+      'SELECT tournament_id, data, updated_at::text AS updated_at FROM tournaments WHERE tournament_id = $1',
       [tournamentId],
     );
-    const row = result.rows[0];
+    const [row] = await placeShardedRecords(this.pool, result.rows);
     return row ? { tournamentRecord: row.data, updatedAt: row.updated_at } : undefined;
   }
 

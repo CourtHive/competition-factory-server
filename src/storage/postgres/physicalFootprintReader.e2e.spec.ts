@@ -91,7 +91,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
       'migrations/042-add-tournament-owner-epoch.sql',
       'migrations/061-tournament-storage-layout.sql',
       'migrations/062-tournament-shards.sql',
+      'migrations/067-shard-cache-revisions.sql',
       'migrations/068-shards-are-the-record.sql',
+      'migrations/071-shard-participants-row.sql',
       '../../scripts/sharding/enable-record-sharding.sql',
     ]) {
       await pool.query(readFileSync(join(__dirname, file), 'utf8'));
@@ -159,7 +161,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
     try {
       await client.query('BEGIN');
       // Hide the entire roster table, and capture the statement that PostgreSQL actually executed.
-      await client.query('CREATE TEMP TABLE tournament_participants (forbidden int) ON COMMIT DROP');
+      await client.query('CREATE TEMP TABLE tournament_rosters (forbidden int) ON COMMIT DROP');
       const statement = vi.spyOn(client, 'query');
       try {
         const result = await commandTransaction.run({ pool, client, afterCommit: [] }, () =>
@@ -169,7 +171,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
         expect(statement).toHaveBeenCalledTimes(1);
         const [sql] = statement.mock.calls[0];
         expect(sql).not.toMatch(
-          /t\.data|tournament_document|tournament_reassemble|tournament_participants|SELECT\s+\*/i,
+          /t\.data|tournament_document|tournament_reassemble|tournament_participants|tournament_rosters|SELECT\s+\*/i,
         );
       } finally {
         statement.mockRestore();
@@ -202,12 +204,12 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
       const {
         rows: [permissions],
       } = await client.query(
-        "SELECT has_column_privilege('tournaments','data','SELECT') AS parent, has_table_privilege('tournament_participants','SELECT') AS roster",
+        "SELECT has_column_privilege('tournaments','data','SELECT') AS parent, has_table_privilege('tournament_rosters','SELECT') AS roster",
       );
       expect(permissions).toEqual({ parent: false, roster: false });
       await check(drawPlan(['z']));
       await client.query('RESET ROLE');
-      await client.query(`GRANT SELECT ON tournament_participants TO ${role}`);
+      await client.query(`GRANT SELECT ON tournament_rosters TO ${role}`);
       await client.query(`SET LOCAL ROLE ${role}`);
       await check(scorePlan('z'));
       await check(actionPlan('first', 'z'));
@@ -275,18 +277,22 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical footpr
       "UPDATE tournament_shells SET shell=jsonb_set(shell,'{events,1,eventId}','\"first\"') WHERE tournament_id=$1",
       'duplicate event',
     ],
-    ['DELETE FROM tournament_participants WHERE tournament_id=$1 AND ord=1', 'roster ordinal gap'],
-    ['DELETE FROM tournament_participants WHERE tournament_id=$1', 'draw entry references a missing participant'],
+    ['DELETE FROM tournament_rosters WHERE tournament_id=$1', 'participants row missing'],
+    ["UPDATE tournament_rosters SET participants='{}' WHERE tournament_id=$1", 'participants row not an array'],
     [
-      "UPDATE tournament_participants SET participant_id='wrong' WHERE tournament_id=$1 AND ord=1",
+      "UPDATE tournament_rosters SET participants='[]' WHERE tournament_id=$1",
+      'draw entry references a missing participant',
+    ],
+    [
+      "UPDATE tournament_rosters SET participants=jsonb_set(participants,'{1}','{}') WHERE tournament_id=$1",
       'participant identity',
     ],
     [
-      "UPDATE tournament_participants SET participant_id='p', participant=jsonb_set(participant,'{participantId}','\"p\"') WHERE tournament_id=$1 AND ord=0",
+      "UPDATE tournament_rosters SET participants=jsonb_set(participants,'{0,participantId}','\"p\"') WHERE tournament_id=$1",
       'ambiguous participant',
     ],
     [
-      "UPDATE tournament_participants SET participant=jsonb_set(participant,'{individualParticipantIds}','[\"absent\"]') WHERE tournament_id=$1 AND ord=2",
+      "UPDATE tournament_rosters SET participants=jsonb_set(participants,'{2,individualParticipantIds}','[\"absent\"]') WHERE tournament_id=$1",
       'missing group member',
     ],
   ])('refuses inconsistent physical membership (%s, %s)', async (sql, label) => {
