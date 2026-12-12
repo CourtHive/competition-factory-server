@@ -7,21 +7,16 @@ import { checkEngineError, rejectedRequestSummary } from '../../common/errors/en
 import { MutationServicesService } from '../mutation-services/mutation-services.service';
 import { attachProviderPrivacyOnCreate } from './helpers/attachProviderPrivacyOnCreate';
 import { generateTournamentRecord as gen } from './helpers/generateTournamentRecord';
-import type { AssistantContextResult } from './functions/public/getAssistantContext';
 import { queryTournamentRecords } from './functions/private/queryTournamentRecords';
 import { MutationMirrorService } from '../tournament-sync/mutation-mirror.service';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { allTournamentMatchUps } from './functions/private/allTournamentMatchUps';
-import type { TournamentInfoResult } from './functions/public/getTournamentInfo';
 import { selectPrivacyApplyTargets } from './helpers/selectPrivacyApplyTargets';
-import type { StructureDataResult } from './functions/public/getStructureData';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
 import { executionQueue as eq } from './functions/private/executionQueue';
 import { runDurableCommand } from 'src/storage/postgres/commandReceipts';
 import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
 import { setMatchUpStatus } from './functions/private/setMatchUpStatus';
-import type { EventDataResult } from './functions/public/getEventData';
-import type { DrawDataResult } from './functions/public/getDrawData';
 import { computeEffectiveConfig } from '@courthive/provider-config';
 import { withTournamentLock } from 'src/services/tournamentMutex';
 import { validateL2 } from './helpers/validateTournamentRecord';
@@ -773,7 +768,7 @@ export class FactoryService {
     }
   }
 
-  async getAssistantContext({ tournamentId }: { tournamentId: string }): Promise<AssistantContextResult> {
+  async getAssistantContext({ tournamentId }: { tournamentId: string }) {
     return await publicQueries.getAssistantContext({ tournamentId }, this.tournamentStorage);
   }
 
@@ -789,7 +784,7 @@ export class FactoryService {
     withStructureDetails?: boolean;
     usePublishState?: boolean;
     withVenueData?: boolean;
-  }): Promise<TournamentInfoResult> {
+  }) {
     return await publicQueries.getTournamentInfo(
       { tournamentId, withMatchUpStats, withStructureDetails, usePublishState, withVenueData },
       this.tournamentStorage,
@@ -806,7 +801,7 @@ export class FactoryService {
     tournamentId: string;
     drawsProfile?: string;
     eventId: string;
-  }): Promise<EventDataResult> {
+  }) {
     return await publicQueries.getEventData(
       { hydrateParticipants, tournamentId, drawsProfile, eventId },
       this.tournamentStorage,
@@ -824,7 +819,7 @@ export class FactoryService {
     structuresProfile?: string;
     tournamentId: string;
     drawId: string;
-  }): Promise<DrawDataResult> {
+  }) {
     return await publicQueries.getDrawData(
       { hydrateParticipants, structuresProfile, tournamentId, drawId },
       this.tournamentStorage,
@@ -840,7 +835,7 @@ export class FactoryService {
     tournamentId: string;
     structureId: string;
     drawId: string;
-  }): Promise<StructureDataResult> {
+  }) {
     return await publicQueries.getStructureData(
       { tournamentId, structureId, drawId },
       this.tournamentStorage,
