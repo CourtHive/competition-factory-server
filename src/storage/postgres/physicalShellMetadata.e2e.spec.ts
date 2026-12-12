@@ -1,3 +1,4 @@
+import { installDualWriteLayout, setDualWriteLayout } from './testing/dualWriteLayout';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
 import { commandTransaction } from './commandTransaction';
@@ -20,7 +21,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical author
   let storage: PostgresTournamentStorage;
   const ordinary = (ids: string[]) => storage.fetchTournamentMetadata(ids);
   const read = (ids: string[]) => fetchPhysicalShellMetadata(pool, ids, ordinary);
-  const shard = (id: string) => pool.query("SELECT set_tournament_storage_layout($1, 'sharded')", [id]);
+  // These cases cover the 062 dual-write state, where `data` is still the record (see testing/dualWriteLayout.ts).
+  const shard = (id: string) => setDualWriteLayout(pool, id);
   async function save(id: string) {
     await storage.saveTournamentRecord({
       tournamentRecord: {
@@ -40,10 +42,12 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('physical author
       'migrations/042-add-tournament-owner-epoch.sql',
       'migrations/061-tournament-storage-layout.sql',
       'migrations/062-tournament-shards.sql',
+      'migrations/068-shards-are-the-record.sql',
       '../../scripts/sharding/enable-record-sharding.sql',
     ]) {
       await pool.query(readFileSync(join(__dirname, file), 'utf8'));
     }
+    await installDualWriteLayout(pool);
     storage = new PostgresTournamentStorage(pool);
   });
 

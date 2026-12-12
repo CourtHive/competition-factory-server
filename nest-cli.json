@@ -8,6 +8,10 @@
       {
         "include": "storage/postgres/migrations/**/*.sql",
         "outDir": "build/src"
+      },
+      {
+        "include": "scripts/sharding/*.sql",
+        "outDir": "build/src"
       }
     ],
     "watchAssets": true

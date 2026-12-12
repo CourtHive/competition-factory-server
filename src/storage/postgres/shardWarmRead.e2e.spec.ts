@@ -1,4 +1,5 @@
 import type { PhysicalFootprintReader } from '../interfaces/tournament-storage.interface';
+import { installDualWriteLayout, setDualWriteLayout } from './testing/dualWriteLayout';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { measureShardCache } from './shardCacheObservation';
@@ -116,9 +117,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
         'migrations/042-add-tournament-owner-epoch.sql',
         'migrations/061-tournament-storage-layout.sql',
         'migrations/062-tournament-shards.sql',
+        'migrations/068-shards-are-the-record.sql',
         '../../scripts/sharding/enable-record-sharding.sql',
       ])
         await pool.query(readFileSync(join(__dirname, file), 'utf8'));
+      await installDualWriteLayout(pool);
       // Both pre-067 tournaments receive the same fast-default token per table at migration.
       await setup('pre-067', 0);
       await setup('pre-067-peer', 0, fixture('pre-067-peer', 'different-record'));
@@ -133,8 +136,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       }
     });
 
+    // These cases cover the 062 dual-write state, where `data` is still the record (see testing/dualWriteLayout.ts).
     const layout = (id: string, value: 'document' | 'sharded') =>
-      peer.query('SELECT set_tournament_storage_layout($1, $2)', [id, value]);
+      value === 'sharded'
+        ? setDualWriteLayout(peer, id)
+        : peer.query('SELECT set_tournament_storage_layout($1, $2)', [id, value]);
 
     async function setup(id: string, bytes = 1_000_000, record = fixture(id)) {
       const storage = adapter(pool, id, bytes);

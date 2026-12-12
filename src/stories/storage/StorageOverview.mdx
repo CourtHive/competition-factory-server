@@ -72,20 +72,24 @@ PostgreSQL is the storage backend. The pluggable abstraction remains in place, s
 ## Storage Layouts (optional record sharding)
 
 The default layout stores the complete record in `tournaments.data`. Operators can select
-`sharded` for an individual tournament. Migration 062 then maintains a physical shell, ordered draw
-definitions and participants in the same transaction as each document write. The parent document
-remains the source for whole-record reads and authoritative saves.
+`sharded` for an individual tournament. Its record is then a physical shell, ordered draw definitions
+and participants (migration 062), and since migration 068 those rows are the record: the tournament's
+`tournaments.data` is NULL, every whole-record read reassembles it from them, and every write of the
+whole record goes into them in the writer's own statement. A tournament sharded before 068 keeps its
+document as the record, with the rows as a copy written in the same transaction, until it is sharded
+again.
 
 <table>
   <thead>
     <tr><th style={{ textAlign: 'left' }}>Piece</th><th style={{ textAlign: 'left' }}>What it does</th></tr>
   </thead>
   <tbody>
-    <tr><td><code>tournament_document()</code>, <code>tournament_shell()</code> (061)</td><td>The one place SQL assembles a record. Every whole-record read selects through them. Identity today, inlined by the planner.</td></tr>
+    <tr><td><code>tournament_document()</code>, <code>tournament_shell()</code> (061)</td><td>The one place SQL assembles a record. Every whole-record read selects through them. A row with a document returns it; a row whose shards are the record (NULL <code>data</code>, 068) is reassembled from them. Inlined by the planner.</td></tr>
     <tr><td><code>tournament_storage_layout</code> (061)</td><td>One row per tournament NOT in <code>document</code>. <code>ITournamentStorage.fetchStorageLayouts</code>.</td></tr>
     <tr><td>Shard tables and functions (062)</td><td><code>tournament_shells</code>, <code>draw_definitions</code>, <code>tournament_participants</code>, <code>match_up_index</code>; <code>set_tournament_storage_layout(id, layout)</code> shards a tournament and refuses unless its reassembly equals its record; <code>tournament_shard_drift</code> lists any disagreement.</td></tr>
     <tr><td><code>match_up_index</code> lookups</td><td><code>ITournamentStorage.fetchMatchUpDraws({ tournamentId, matchUpIds })</code>: the draw and event of each matchUp, for a <em>sharded</em> tournament only (the trigger rebuilds the index from every saved record). <code>executionQueue</code> asks it, inside the lock and before the fetch, for a <code>setMatchUpStatus</code> that names only its matchUp; a document tournament gets nothing back and is resolved from the fetched record, as before.</td></tr>
-    <tr><td><code>src/scripts/sharding/enable-record-sharding.sql</code></td><td>Operator step: installs the trigger that dual-writes sharded tournaments (lock timeout, retries). Without it, nothing is ever sharded. <code>disable-record-sharding.sql</code> undoes it.</td></tr>
+    <tr><td><code>src/scripts/sharding/enable-record-sharding.sql</code></td><td>Operator step (lock timeout, retries): installs the trigger that keeps a sharded tournament's rows written, lets <code>tournaments.data</code> be NULL, and installs the trigger that routes a whole-record write of a tournament whose shards are the record into them. Without it, nothing is ever sharded. <code>disable-record-sharding.sql</code> returns every tournament to <code>document</code>, putting each record back into <code>tournaments.data</code>, and removes both triggers.</td></tr>
+    <tr><td><code>CFS_TEST_SHARD_EVERY_TOURNAMENT</code></td><td>Test environments only (refused, failing the boot, under <code>NODE_ENV=production</code>). At boot, after the migrations, CFS runs <code>enable-record-sharding.sql</code> and <code>shard-every-tournament.sql</code>: every tournament is sharded and every tournament created afterwards is sharded as it is inserted, so an existing suite or a whole-stack run exercises every read and write with the shards as the record. The test suite's global setup applies it too. <code>disable-record-sharding.sql</code> undoes it.</td></tr>
     <tr><td><code>CFS_PHYSICAL_FOOTPRINT_READS</code></td><td>Set to <code>true</code> at worker startup and supply a comma-separated <code>CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS</code> list. Qualified queries and singleton authorization reads can use synchronized shards for the listed tournaments. Defaults off.</td></tr>
     <tr><td><code>SHARD_SHADOW_SAMPLE_RATE</code></td><td>Fraction of eligible mutations sampled for comparison against the authoritative saved draws. Defaults to zero. When physical reads are enabled, a sampled durable command can read physical shards at the same parent revision. The authoritative command still uses its full record.</td></tr>
   </tbody>
@@ -145,9 +149,10 @@ The output contains aggregate counts, with no tournament IDs, draw IDs, actor de
 
 ### Sharding roadmap and rollout evidence
 
-CFS 4.21.0 can serve eligible reads from synchronized shards. Authoritative scoring still
-saves the whole tournament under its tournament lock. Direct shard writes and draw-level
-locking are later stages. [Design and implementation sequence](https://github.com/CourtHive/Mentat/blob/main/planning/CFS_RECORD_SHARDING_EXPLORATION.md#7-sequencing)
+CFS 4.21.0 can serve eligible reads from synchronized shards. Since migration 068 a sharded
+tournament's shards are its record. Authoritative scoring still loads and saves the whole
+tournament under its tournament lock; loading only the shards a mutation needs, writing only the
+shards it changed, and draw-level locking are later stages. [Design and implementation sequence](https://github.com/CourtHive/Mentat/blob/main/planning/CFS_RECORD_SHARDING_EXPLORATION.md#7-sequencing)
 
 Use the test-host measurements to compare an empty cache, a repeat read and the first read after a
 draw or roster change when choosing a per-worker budget. [Paired latency, transferred bytes and benchmark receipts](https://github.com/CourtHive/Mentat/blob/main/assessment/2026-11-23-cfs-keep-warm/qualification/cache/README.md)
