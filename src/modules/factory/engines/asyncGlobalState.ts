@@ -1,6 +1,8 @@
 import type { Tournament, TournamentRecords } from 'competition-factory';
 import { factoryConstants, globalState } from 'competition-factory';
+import { recordWriteNotice } from '../helpers/writeScope';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getRequestContext } from './requestContext';
 
 // `capturedClock` is declared locally so this compiles against a factory that predates it; the
 // factory calls the two hooks below only once it captures the clock per engine call (#5399(factory)).
@@ -317,13 +319,22 @@ function cycleModifiedTournamentIds(): Set<string> {
 
 // marks a write modified without announcing it (a write made with suppressNotifications), the tournament named, or
 // every loaded record when none is
-function markModified(tournamentId?: string, topic?: string) {
+function markModified(tournamentId?: string, topic?: string, payload?: any) {
   const instanceState = getInstanceState();
   instanceState.modified = true;
   instanceState.modifiedTournamentIds ??= new Set();
   instanceState.modifiedTournamentIds.add(tournamentId || UNNAMED_TOURNAMENT);
   instanceState.modifiedTopics ??= new Set();
   instanceState.modifiedTopics.add(topic || UNANNOUNCED_WRITE);
+  // A partial save writes back the rows the notices name, so every write is recorded, an unannounced one as the
+  // wildcard. A notice the recorder cannot read widens the scope to everything loaded; it never fails the write.
+  const { writeScope } = getRequestContext();
+  if (!writeScope) return;
+  try {
+    recordWriteNotice(writeScope, topic, payload);
+  } catch {
+    recordWriteNotice(writeScope, UNANNOUNCED_WRITE);
+  }
 }
 
 // the topics of the call's modifying notices, cleared as they are read. Under the factory's `stampScope('modified')`
@@ -343,7 +354,7 @@ function addNotice({ topic, payload, key }, isGlobalSubscription?: boolean) {
   // tournament it names (every loaded record when it names none), unless it only reports
   const modifies = modifiedRecords.noticeModifies?.(topic) ?? true;
   if (!instanceState.disableNotifications && modifies) {
-    markModified(modifiedRecords.modifiedTournamentId?.(payload) ?? UNNAMED_TOURNAMENT, topic);
+    markModified(modifiedRecords.modifiedTournamentId?.(payload) ?? UNNAMED_TOURNAMENT, topic, payload);
   }
   if (instanceState.disableNotifications || (!instanceState.subscriptions[topic] && !isGlobalSubscription)) return;
 

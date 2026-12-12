@@ -57,6 +57,8 @@ export interface FootprintSaveBasis {
   /** The shell's events as read, in order: a draw row is keyed by its event's position. */
   eventIds: string[];
   loadedFootprint: Footprint;
+  /** The roster as read, by position: a narrowed save writes a named participant back to the position it held. */
+  participantIds?: string[];
 }
 
 export interface FootprintSaveResult {
@@ -70,6 +72,37 @@ export interface FootprintSaveResult {
   refused?: string;
   bytes?: number;
   serverUpdatedAt?: string;
+  /** What the save wrote, and what the database found had changed (migration 070). */
+  written?: FootprintWriteReport;
+}
+
+/** The notices' account of what changed (helpers/writeScope.ts), as much of it as the save needs. */
+export interface FootprintRowScope {
+  full: boolean;
+  fullReason?: string;
+  shell: boolean;
+  allDraws: boolean;
+  drawIds: ReadonlySet<string>;
+  wholeRoster: boolean;
+  participantIds: ReadonlySet<string>;
+}
+
+/**
+ * Which rows a partial save sends. `off`: everything loaded. `on`: only what the notices named. `shadow`: everything
+ * loaded, then the database's account of what changed is checked against the notices.
+ */
+export type FootprintNarrowing = 'off' | 'shadow' | 'on';
+
+/** The rows a footprint save sent, and the rows among them that differed from what was stored. */
+export interface FootprintWriteReport {
+  /** `narrowed`: only the rows the notices named; `full`: everything loaded (narrowing off, in shadow, or refused). */
+  mode: 'full' | 'narrowed';
+  /** Why a save that could have been narrowed was not. */
+  fullReason?: string;
+  sent: { shell: boolean; draws: number; participants: number };
+  changed: { shell: boolean; drawIds: string[]; participantOrds: number[] };
+  /** Shadow only: rows that changed but that the notices did not name. Empty when narrowing would have been right. */
+  misses?: string[];
 }
 
 export type PhysicalFootprintReader = (
@@ -82,13 +115,15 @@ export interface ITournamentStorage {
 
   /**
    * Save a tournament read partly by an authoritative `readerForTournament` read: its shell, the draws it loaded and
-   * its roster (migration 069). Fenced like a whole-record save, and refused unless the row is still at the read's
+   * its roster (migration 070), or only the rows its notices named (`narrowing`). Fenced like a whole-record save, and refused unless the row is still at the read's
    * revision. Never pass a partial record to `saveTournamentRecord`.
    */
   saveTournamentFootprint?(params: {
     tournamentRecord: any;
     basis: FootprintSaveBasis;
     ownerEpoch?: number;
+    scope?: FootprintRowScope;
+    narrowing?: FootprintNarrowing;
   }): Promise<FootprintSaveResult>;
 
   fetchTournamentMetadata(tournamentIds: string[]): Promise<TournamentMetadata[]>;

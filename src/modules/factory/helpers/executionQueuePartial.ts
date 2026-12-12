@@ -2,6 +2,7 @@ import { tools } from 'competition-factory';
 import { appendFileSync } from 'node:fs';
 
 import type {
+  FootprintNarrowing,
   FootprintSaveBasis,
   FootprintSaveResult,
   ITournamentStorage,
@@ -52,6 +53,16 @@ export function resetPartialShardMutationStats() {
 
 export function partialShardMutationsEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.CFS_PARTIAL_SHARD_MUTATIONS === 'true';
+}
+
+/**
+ * CFS_NARROWED_SHARD_WRITES: which rows a partial save sends. `on`: only the rows the mutation's notices named.
+ * `shadow`: everything loaded, then what the database found had changed is checked against the notices, and any row
+ * that changed without being named is logged as a miss. Anything else (the default): everything loaded.
+ */
+export function narrowedShardWrites(env: Record<string, string | undefined> = process.env): FootprintNarrowing {
+  const value = env.CFS_NARROWED_SHARD_WRITES;
+  return value === 'on' || value === 'shadow' ? value : 'off';
 }
 
 const DRAW_SHARDS = new Set(['shell', 'draw', 'participants', 'drawParticipants']);
@@ -133,6 +144,7 @@ export async function fetchPartialForMutation({
       parentRevision: result.parentRevision,
       drawLocations: result.drawLocations,
       eventIds: (tournamentRecord.events ?? []).map((event: any) => event.eventId),
+      participantIds: (tournamentRecord.participants ?? []).map((participant: any) => participant?.participantId),
       loadedFootprint: result.loadedFootprint,
     },
   };
@@ -151,7 +163,13 @@ export function recordPartialSaveEvidence(
   env: Record<string, string | undefined> = process.env,
 ) {
   const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
-  writeEvidence(`${outcome} ${tournamentId}`, env);
+  const written = saved.written;
+  const detail = written
+    ? ` ${written.mode} shell=${written.sent.shell ? 1 : 0} draws=${written.sent.draws}` +
+      ` participants=${written.sent.participants} changed=${Number(written.changed.shell) + written.changed.drawIds.length + written.changed.participantOrds.length}`
+    : '';
+  writeEvidence(`${outcome} ${tournamentId}${detail}`, env);
+  if (written?.misses?.length) writeEvidence(`missed ${tournamentId} ${written.misses.join(',')}`, env);
 }
 
 function writeEvidence(line: string, env: Record<string, string | undefined> = process.env) {

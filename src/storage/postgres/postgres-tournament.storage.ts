@@ -2,9 +2,11 @@ import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
 import { configuredShardBodyCache } from './shardBodyCache';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
-import { footprintWritePayload } from './footprintWrite';
+import { footprintRowsPayload, narrowingMisses } from './footprintWrite';
 import { markRecordRevision } from './recordRevision';
 import {
+  FootprintNarrowing,
+  FootprintRowScope,
   FootprintSaveBasis,
   FootprintSaveResult,
   ITournamentStorage,
@@ -236,34 +238,43 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   }
 
   /**
-   * Save what an authoritative partial read loaded (migration 069): the shell, the loaded draws to the rows they came
-   * from, and the roster. The same `owner_epoch` fence as the whole-record save, plus the read's revision as a
-   * compare-and-swap. One statement: atomic alone, and part of the command transaction when there is one.
+   * Save what an authoritative partial read loaded (migration 070): the shell, draws and participants to the rows they
+   * came from. The same `owner_epoch` fence as the whole-record save, plus the read's revision as a compare-and-swap.
+   * One statement: atomic alone, and part of the command transaction when there is one.
+   *
+   * `narrowing` decides which rows are sent. `off` (or no scope): everything loaded. `on`: only the rows the notices
+   * named (`scope`). `shadow`: everything loaded, and the database's account of what changed is compared with the
+   * notices; a row that changed but was not named is a miss, reported in `written.misses` and logged.
    */
   async saveTournamentFootprint({
     tournamentRecord,
     basis,
     ownerEpoch = 0,
+    scope,
+    narrowing = 'off',
   }: {
     tournamentRecord: any;
     basis: FootprintSaveBasis;
     ownerEpoch?: number;
+    scope?: FootprintRowScope;
+    narrowing?: FootprintNarrowing;
   }): Promise<FootprintSaveResult> {
     const key = tournamentRecord?.tournamentId;
-    const payload = footprintWritePayload(tournamentRecord, basis);
+    const narrowed = narrowing === 'on' && scope && !scope.full;
+    const payload = footprintRowsPayload(tournamentRecord, basis, narrowed ? scope : undefined);
     if ('refused' in payload) {
       this.logger.error(`partial save refused for tournament ${key}: ${payload.refused}. Nothing was written.`);
       return { error: `Partial save refused: ${payload.refused}`, refused: payload.refused };
     }
 
-    const shell = JSON.stringify(payload.shell);
+    const shell = payload.shell && JSON.stringify(payload.shell);
     const draws = JSON.stringify(payload.draws);
-    const participants = payload.participants && JSON.stringify(payload.participants);
+    const participants = JSON.stringify(payload.participants);
     const {
       rows: [row],
     } = await (commandClient(this.pool) ?? this.pool).query(
-      'SELECT outcome, written_at FROM write_tournament_footprint($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)',
-      [key, basis.parentRevision, ownerEpoch, shell, draws, participants],
+      'SELECT outcome, written_at, changed FROM write_tournament_rows($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7)',
+      [key, basis.parentRevision, ownerEpoch, shell, draws, participants, payload.rosterLength],
     );
 
     if (row?.outcome === 'fenced') return this.recordFenceRejection(key, ownerEpoch);
@@ -272,10 +283,27 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       return { error: 'Could not persist tournament record', retryable: true };
     }
     this.recordFenceRecovery(key);
+
+    const changed = {
+      shell: !!row.changed?.shell,
+      draws: row.changed?.draws ?? [],
+      participants: row.changed?.participants ?? [],
+    };
+    const misses =
+      narrowing === 'shadow' && scope ? narrowingMisses(scope, changed, basis.participantIds ?? []) : undefined;
+    if (misses?.length)
+      this.logger.error(`narrowed-write shadow miss for tournament ${key}: ${misses.join(', ')} changed but not named`);
     return {
       ...SUCCESS,
-      bytes: shell.length + draws.length + (participants?.length ?? 0),
+      bytes: (shell?.length ?? 0) + draws.length + participants.length,
       serverUpdatedAt: toIso(row.written_at),
+      written: {
+        mode: narrowed ? 'narrowed' : 'full',
+        ...(!narrowed && { fullReason: scope?.full ? scope.fullReason : `narrowing ${narrowing}` }),
+        sent: { shell: !!shell, draws: payload.draws.length, participants: payload.participants.length },
+        changed: { shell: changed.shell, drawIds: changed.draws, participantOrds: changed.participants },
+        ...(misses && { misses }),
+      },
     };
   }
 
