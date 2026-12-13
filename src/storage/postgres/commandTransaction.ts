@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Pool, PoolClient } from 'pg';
 
@@ -19,4 +20,14 @@ export async function afterCommandCommit(effect: () => Promise<void>): Promise<v
   const transaction = commandTransaction.getStore();
   if (transaction) transaction.afterCommit.push(effect);
   else await effect();
+}
+
+export async function runCommittedEffects(effects: Array<() => Promise<void>>): Promise<void> {
+  for (const effect of effects) {
+    try {
+      await effect();
+    } catch (error) {
+      Logger.error(`Post-commit effect failed: ${String(error)}`, 'CommandTransaction');
+    }
+  }
 }
