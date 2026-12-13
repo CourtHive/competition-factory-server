@@ -1,3 +1,4 @@
+import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
 import { TournamentBroadcastService } from '../messaging/broadcast/tournament-broadcast.service';
 import { ROSTER_SAFE_TOPICS } from './engines/getMutationEngine';
 import { CACHE_MANAGER, Cache } from '@nestjs/cache-manager';
@@ -96,13 +97,14 @@ export class FactoryHttpDelivery {
    * (gti|<tid>|<flags>) and per-event keys (ged|<tid>|<eid>) that the
    * previous fixed-prefix list missed.
    */
-  invalidateTournamentCache(
+  async invalidateTournamentCache(
     tournamentIds: readonly string[],
     evictedEventKeys?: readonly string[],
     warmedEventKeys?: readonly string[],
     unnarrowablePrefixes?: readonly string[],
     noticeTopics?: readonly string[],
-  ): void {
+  ): Promise<void> {
+    const deletions: Promise<unknown>[] = [];
     // Per-event `ged|<tid>|<eid>` payloads are the bulk of this cache — measured at 3.26 MB across a
     // Grand-Slam-shaped tournament's five events, four times the tournamentRecord they derive from
     // (Mentat/tools/slam-scale-bench). Sweeping them all on every write meant one score discarded the
@@ -157,12 +159,25 @@ export class FactoryHttpDelivery {
           retained.add(key);
           continue;
         }
-        void this.cacheManager.del(key);
+        deletions.push(this.cacheManager.del(key));
       }
       // Keep tracking the keys still live, so a later write can still find and evict them.
       if (retained.size) this.cacheKeysByTournament.set(tid, retained);
       else this.cacheKeysByTournament.delete(tid);
     }
+    // Delivery follows a committed write. Drain all cache work before the acknowledgement;
+    // a cache backend failure must not turn the saved command into an apparent failure.
+    const outcomes = await Promise.allSettled(deletions);
+    const failure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failure) Logger.error(`Tournament cache invalidation failed: ${String(failure.reason)}`, 'FactoryHttpDelivery');
+  }
+
+  async saveTournamentRecords(...args: Parameters<FactoryService['saveTournamentRecords']>) {
+    const result = await this.factoryService.saveTournamentRecords(...args);
+    if (result?.success && !result.deduplicated) {
+      await this.invalidateTournamentCache(Object.keys(getTournamentRecords(args[0])));
+    }
+    return result;
   }
 
   async commit(payload) {
@@ -184,7 +199,7 @@ export class FactoryHttpDelivery {
         },
       );
       this.broadcastService.broadcastPublicNotices(payload, publicNotices);
-      this.invalidateTournamentCache(
+      await this.invalidateTournamentCache(
         payload.tournamentIds ?? (payload.tournamentId ? [payload.tournamentId] : []),
         result?.evictedEventKeys,
         result?.warmedEventKeys,
