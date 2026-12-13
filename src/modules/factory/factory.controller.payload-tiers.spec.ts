@@ -22,6 +22,10 @@ const permissiveMutationAuth = () => ({ gate: vi.fn().mockResolvedValue(null) })
 const stubGrants = () => ({ forCaller: vi.fn().mockResolvedValue([]) }) as any;
 const REQ = { provisioner: undefined, headers: {}, auditSource: undefined };
 
+function logicalKey([address]: string[]): string {
+  return address.split('|@|')[0];
+}
+
 describe('FactoryController — eventdata payload tiers', () => {
   let controller: FactoryController;
   let service: FactoryService;
@@ -43,7 +47,7 @@ describe('FactoryController — eventdata payload tiers', () => {
       broadcastPublicNotices: vi.fn(),
     } as unknown as TournamentBroadcastService;
     cache = {
-      get: vi.fn().mockResolvedValue(undefined),
+      get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     };
@@ -62,7 +66,7 @@ describe('FactoryController — eventdata payload tiers', () => {
 
     // Sharing a key would serve a stub list to a caller that asked for brackets, or vice versa —
     // whichever landed in the cache first. Same trap the `gdd|…|s` key already documents.
-    const setKeys = cache.set.mock.calls.map((c: any[]) => c[0]);
+    const setKeys = cache.set.mock.calls.map(logicalKey);
     expect(setKeys).toContain('ged|t1|e1');
     expect(setKeys).toContain('ged|t1|e1|s');
   });
@@ -72,7 +76,7 @@ describe('FactoryController — eventdata payload tiers', () => {
 
     // The factory rejects unknown values; the key must not pretend otherwise. Lowercase is the
     // realistic typo, and it must land on the FULL key rather than minting a third variant.
-    const setKeys = cache.set.mock.calls.map((c: any[]) => c[0]);
+    const setKeys = cache.set.mock.calls.map(logicalKey);
     expect(setKeys).toEqual(['ged|t1|e1']);
   });
 
@@ -95,7 +99,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     await controller.eventData({ tournamentId: 't1', eventId: 'e1', hydrateParticipants: true } as any);
     await controller.eventData({ tournamentId: 't1', eventId: 'e1', hydrateParticipants: false } as any);
 
-    const setKeys = cache.set.mock.calls.map((c: any[]) => c[0]);
+    const setKeys = cache.set.mock.calls.map(logicalKey);
     expect(setKeys).toContain('ged|t1|e1');
     expect(setKeys).toContain('ged|t1|e1|n');
   });
@@ -103,7 +107,7 @@ describe('FactoryController — eventdata payload tiers', () => {
   it('an omitted hydrateParticipants keeps the bare key — the shape every earlier caller produced', async () => {
     await controller.eventData({ tournamentId: 't1', eventId: 'e1' } as any);
 
-    expect(cache.set.mock.calls.map((c: any[]) => c[0])).toEqual(['ged|t1|e1']);
+    expect(cache.set.mock.calls.map(logicalKey)).toEqual(['ged|t1|e1']);
   });
 
   it('STUBS collapses onto |s regardless of hydrateParticipants — it has no sides to hydrate', async () => {
@@ -117,14 +121,14 @@ describe('FactoryController — eventdata payload tiers', () => {
       drawsProfile: 'STUBS',
     } as any);
 
-    expect(cache.set.mock.calls.map((c: any[]) => c[0])).toEqual(['ged|t1|e1|s', 'ged|t1|e1|s']);
+    expect(cache.set.mock.calls.map(logicalKey)).toEqual(['ged|t1|e1|s', 'ged|t1|e1|s']);
   });
 
   it('DRAW tier: hydrateParticipants gets its own key and reaches the service', async () => {
     await controller.drawData({ tournamentId: 't1', drawId: 'd1' } as any);
     await controller.drawData({ tournamentId: 't1', drawId: 'd1', hydrateParticipants: false } as any);
 
-    const setKeys = cache.set.mock.calls.map((c: any[]) => c[0]);
+    const setKeys = cache.set.mock.calls.map(logicalKey);
     expect(setKeys).toContain('gdd|t1|d1');
     expect(setKeys).toContain('gdd|t1|d1|n');
 
@@ -150,7 +154,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     const req = { provisioner: undefined, headers: {}, auditSource: undefined };
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, req);
 
-    const deleted = cache.del.mock.calls.map((c: any[]) => c[0]);
+    const deleted = cache.del.mock.calls.map(logicalKey);
     expect(deleted).toContain('ged|t1|e1');
     expect(deleted).toContain('ged|t1|e1|s');
   });
@@ -169,7 +173,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    expect(cache.del.mock.calls.map((c: any[]) => c[0])).not.toContain('gtp|t1');
+    expect(cache.del.mock.calls.map(logicalKey)).not.toContain('gtp|t1');
   });
 
   it('ROSTER: a participant mutation DISCARDS it', async () => {
@@ -184,7 +188,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    expect(cache.del.mock.calls.map((c: any[]) => c[0])).toContain('gtp|t1');
+    expect(cache.del.mock.calls.map(logicalKey)).toContain('gtp|t1');
   });
 
   it('ROSTER: ONE unsafe topic among safe ones is enough to discard it', async () => {
@@ -200,7 +204,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    expect(cache.del.mock.calls.map((c: any[]) => c[0])).toContain('gtp|t1');
+    expect(cache.del.mock.calls.map(logicalKey)).toContain('gtp|t1');
   });
 
   it('ROSTER: NO topics means we know nothing, so it is discarded', async () => {
@@ -214,7 +218,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    expect(cache.del.mock.calls.map((c: any[]) => c[0])).toContain('gtp|t1');
+    expect(cache.del.mock.calls.map(logicalKey)).toContain('gtp|t1');
   });
 
   it('ROSTER: an UNKNOWN topic is treated as unsafe', async () => {
@@ -229,7 +233,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    expect(cache.del.mock.calls.map((c: any[]) => c[0])).toContain('gtp|t1');
+    expect(cache.del.mock.calls.map(logicalKey)).toContain('gtp|t1');
   });
 
   it('ROSTER: sparing it does not spare the other tournament-scoped keys', async () => {
@@ -245,7 +249,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     });
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, REQ);
 
-    const deleted = cache.del.mock.calls.map((c: any[]) => c[0]);
+    const deleted = cache.del.mock.calls.map(logicalKey);
     expect(deleted).not.toContain('gtp|t1');
     expect(deleted).toContain('gtm|t1');
   });
@@ -267,7 +271,7 @@ describe('FactoryController — eventdata payload tiers', () => {
     const req = { provisioner: undefined, headers: {}, auditSource: undefined };
     await controller.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, req);
 
-    const deleted = cache.del.mock.calls.map((c: any[]) => c[0]);
+    const deleted = cache.del.mock.calls.map(logicalKey);
     expect(deleted).not.toContain('ged|t1|e2');
     expect(deleted).not.toContain('ged|t1|e2|s');
   });

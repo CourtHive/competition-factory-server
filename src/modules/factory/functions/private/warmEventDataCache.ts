@@ -21,6 +21,7 @@ type WarmArgs = {
    * `evictEventData` deletes per-event keys by exact key on every subsequent mutation and never
    * consults the side-table.
    */
+  addressFor?: (key: string) => Promise<string>;
   trackKey?: (key: string) => void;
 };
 
@@ -47,6 +48,7 @@ export async function warmEventDataCache({
   cacheManager,
   storage,
   trackKey,
+  addressFor,
 }: WarmArgs): Promise<string[]> {
   if (!cacheManager?.set || !storage) return [];
   const warmed: string[] = [];
@@ -61,6 +63,7 @@ export async function warmEventDataCache({
     // nothing, and one seeding path is what keeps a seeded entry byte-identical to a read entry.
     if (profile) continue;
 
+    const address = addressFor ? await addressFor(key) : key;
     const result: any = await publicQueries.getEventData({ tournamentId, eventId }, storage, undefined, 'warmEvent');
     // A failed rebuild must not be cached — that would pin an error response for the whole TTL.
     // Surfaced rather than swallowed (A2): the caller asked for this work, so a failure is theirs
@@ -70,8 +73,8 @@ export async function warmEventDataCache({
       continue;
     }
 
-    await cacheManager.set(key, result, CACHE_TTL_MS);
-    trackKey?.(key);
+    await cacheManager.set(address, result, CACHE_TTL_MS);
+    trackKey?.(address);
     warmed.push(key);
   }
 
