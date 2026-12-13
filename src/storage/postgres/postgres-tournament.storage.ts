@@ -55,6 +55,11 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   // never routine and always warrants investigation. The map is empty in normal
   // operation — entries are created only by a rejection and dropped on recovery.
   private readonly fenceRejections = new Map<string, number>();
+  /**
+   * OWNERSHIP GRANTS (CFS_OWNER_EPOCH_GRANTS; Mentat/planning/CFS_HIVE_ROUTING_DESIGN.md §5, R1): the epoch this process
+   * claimed for each tournament it has written. Empty while grants are off, when every save carries epoch 0.
+   */
+  private readonly grantedEpochs = new Map<string, number>();
 
   private readonly physicalReaders = new Map<string, PhysicalFootprintReader>();
   // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
@@ -183,9 +188,10 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * `ownerEpoch` defaults to 0 rather than being optional-and-bypassed (A3):
    * there is no code path in which a missing epoch permits an unguarded write.
    */
-  async saveTournamentRecord({ tournamentRecord, ownerEpoch = 0 }: { tournamentRecord: any; ownerEpoch?: number }) {
+  async saveTournamentRecord({ tournamentRecord, ownerEpoch }: { tournamentRecord: any; ownerEpoch?: number }) {
     const key = tournamentRecord?.tournamentId;
     if (!key) return { error: 'Invalid tournamentRecord' };
+    const epoch = await this.epochFor(key, ownerEpoch);
 
     const providerId = tournamentRecord.parentOrganisation?.organisationId ?? null;
     const tournamentName = tournamentRecord.tournamentName ?? null;
@@ -211,10 +217,10 @@ export class PostgresTournamentStorage implements ITournamentStorage {
          updated_at = NOW()
        WHERE tournaments.owner_epoch <= EXCLUDED.owner_epoch
        RETURNING updated_at`,
-      [key, providerId, tournamentName, startDate, endDate, serialized, ownerEpoch],
+      [key, providerId, tournamentName, startDate, endDate, serialized, epoch],
     );
 
-    if (!result.rowCount) return this.recordFenceRejection(key, ownerEpoch);
+    if (!result.rowCount) return this.recordFenceRejection(key, epoch);
 
     if (footprintLocality) {
       // The existing serialization's UTF-16 length is available without scanning the document again.
@@ -240,7 +246,7 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   async saveTournamentFootprint({
     tournamentRecord,
     basis,
-    ownerEpoch = 0,
+    ownerEpoch,
     scope,
     narrowing = 'off',
   }: {
@@ -261,14 +267,15 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const shell = payload.shell && JSON.stringify(payload.shell);
     const draws = JSON.stringify(payload.draws);
     const participants = payload.participants && JSON.stringify(payload.participants);
+    const epoch = await this.epochFor(key, ownerEpoch);
     const {
       rows: [row],
     } = await (commandClient(this.pool) ?? this.pool).query(
       'SELECT outcome, written_at, changed FROM write_tournament_rows($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)',
-      [key, basis.parentRevision, ownerEpoch, shell, draws, participants],
+      [key, basis.parentRevision, epoch, shell, draws, participants],
     );
 
-    if (row?.outcome === 'fenced') return this.recordFenceRejection(key, ownerEpoch);
+    if (row?.outcome === 'fenced') return this.recordFenceRejection(key, epoch);
     if (row?.outcome !== 'written') {
       this.logger.warn(`partial save of tournament ${key} not written (${row?.outcome}): the row moved since the read`);
       return { error: 'Could not persist tournament record', retryable: true };
@@ -304,6 +311,8 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * re-resolve) from "the write failed" (retryable).
    */
   private recordFenceRejection(tournamentId: string, ownerEpoch: number) {
+    // Deposed: forget the grant. A later write claims again, after re-reading the record it writes.
+    this.grantedEpochs.delete(tournamentId);
     const count = (this.fenceRejections.get(tournamentId) ?? 0) + 1;
     this.fenceRejections.set(tournamentId, count);
 
@@ -316,6 +325,36 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     else this.logger.debug(message);
 
     return { error: FENCED_BY_NEWER_OWNER, fenced: true, tournamentId };
+  }
+
+  /**
+   * The fencing token a save carries. An explicit `ownerEpoch` wins. Otherwise, with CFS_OWNER_EPOCH_GRANTS off (the
+   * default) it is 0, exactly as before grants existed. With grants on, the first write of a tournament by this process
+   * CLAIMS it: `owner_epoch + 1` on the tournaments row, so every other process's later save at a lower epoch is fenced
+   * (migration 042), and the epoch is kept for this process's later saves.
+   *
+   * The claim runs on its own connection and commits at once, never inside the caller's transaction: a claim rolled
+   * back with a failed save would let a second process claim the same epoch, and two owners at one epoch fence
+   * nothing. A tournament with no row yet is created at epoch 0 and claimed by its next write. Turn grants on only for a
+   * whole deployment, with routing that sends each tournament to one process: the first claim fences every writer still
+   * at epoch 0, and two processes that both receive a tournament's writes take it from each other on every write.
+   */
+  private async epochFor(tournamentId: string, explicit?: number): Promise<number> {
+    if (explicit !== undefined) return explicit;
+    if (process.env.CFS_OWNER_EPOCH_GRANTS !== 'true') return 0;
+    const held = this.grantedEpochs.get(tournamentId);
+    if (held !== undefined) return held;
+    const {
+      rows: [claimed],
+    } = await this.pool.query<{ owner_epoch: string }>(
+      'UPDATE tournaments SET owner_epoch = owner_epoch + 1 WHERE tournament_id = $1 RETURNING owner_epoch::text',
+      [tournamentId],
+    );
+    if (!claimed) return 0;
+    const epoch = Number(claimed.owner_epoch);
+    this.grantedEpochs.set(tournamentId, epoch);
+    this.logger.log(`claimed tournament ${tournamentId} at owner epoch ${epoch}`);
+    return epoch;
   }
 
   /** A2 — surface the first success after one or more fence rejections. */
