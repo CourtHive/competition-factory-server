@@ -149,9 +149,11 @@ export class AdminTournamentMoveService {
     };
     const receipts = this.mutationServices.build().commandReceipts;
 
-    return withTournamentLock([request.tournamentId], () =>
-      runDurableCommand(durable, receipts, () => this.applyMove({ ...request, reason }, userContext)),
-    );
+    return withTournamentLock([request.tournamentId], async () => {
+      // Claim before the move reads the record (executionQueue does the same; see claimTournaments).
+      await this.tournamentStorageService.claimTournaments([request.tournamentId]);
+      return runDurableCommand(durable, receipts, () => this.applyMove({ ...request, reason }, userContext));
+    });
   }
 
   /** Read-only: everything the move would change and what blocks it. The move re-plans inside its lock. */

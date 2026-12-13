@@ -328,6 +328,16 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   }
 
   /**
+   * Claim ownership of tournaments before they are read for a write. A claim made at save time would leave a window:
+   * another process's write committed between this process's read and its claim would be in neither the read nor
+   * fenced, and the save would replace it. Claiming first closes it: every write committed after the claim is fenced,
+   * and every write committed before it is in the read. A no-op with grants off, or for a tournament already held.
+   */
+  async claimTournaments(tournamentIds: string[]): Promise<void> {
+    for (const tournamentId of [...new Set(tournamentIds)].filter(Boolean)) await this.epochFor(tournamentId);
+  }
+
+  /**
    * The fencing token a save carries. An explicit `ownerEpoch` wins. Otherwise, with CFS_OWNER_EPOCH_GRANTS off (the
    * default) it is 0, exactly as before grants existed. With grants on, the first write of a tournament by this process
    * CLAIMS it: `owner_epoch + 1` on the tournaments row, so every other process's later save at a lower epoch is fenced

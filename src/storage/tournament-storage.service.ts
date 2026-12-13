@@ -52,6 +52,11 @@ export class TournamentStorageService {
 
   // --- Read-through (no side-effects) ---
 
+  /** Take ownership before a read for a write (ITournamentStorage.claimTournaments); a no-op without grants. */
+  async claimTournaments(tournamentIds: string[]): Promise<void> {
+    await this.tournamentStorage.claimTournaments?.(tournamentIds);
+  }
+
   readerForTournament(tournamentId: string) {
     return this.tournamentStorage.readerForTournament?.(tournamentId);
   }
