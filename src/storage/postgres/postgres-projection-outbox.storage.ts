@@ -5,6 +5,7 @@ import { commandClient } from './commandTransaction';
 import { placeShardedRecords } from './tournamentRows';
 import { PG_POOL } from './postgres.config';
 import {
+  DeltaRequestBatch,
   FencedEnqueueResult,
   IProjectionOutboxStorage,
   ProjectionDelta,
@@ -118,6 +119,113 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
   // Snapshot requests (055) and document requests (057) are the same mechanism over two tables: one pending request
   // per tournament, recorded inside the save's lock, served off it through the fence. `table` is one of
   // REQUEST_TABLES, never caller input.
+  async requestDeltas(entries: { tournamentId: string; intents: any[] }[], options?: { client?: any }): Promise<void> {
+    const rows = entries.filter((entry) => entry.tournamentId && entry.intents?.length);
+    if (!rows.length) return;
+    const insert = (client: Pool | PoolClient) =>
+      client.query(
+        `INSERT INTO projection_delta_requests (tournament_id, intents)
+         SELECT entry->>'tournamentId', entry->'intents' FROM jsonb_array_elements($1::jsonb) AS entry`,
+        [JSON.stringify(rows)],
+      );
+    if (options?.client) {
+      await insert(options.client);
+      return;
+    }
+    const borrowed = commandClient(this.pool);
+    if (borrowed) {
+      await this.inSavepoint(borrowed, 'projection_delta_request', () => insert(borrowed));
+      return;
+    }
+    await insert(this.pool);
+  }
+
+  async pendingDeltaTournaments(limit: number, maxAttempts?: number): Promise<string[]> {
+    const eligible = maxAttempts === undefined ? '' : 'WHERE attempts < $2';
+    const result = await this.pool.query(
+      `SELECT tournament_id FROM projection_delta_requests ${eligible}
+        GROUP BY tournament_id ORDER BY min(seq) ASC LIMIT $1`,
+      maxAttempts === undefined ? [limit] : [limit, maxAttempts],
+    );
+    return result.rows.map((row) => row.tournament_id);
+  }
+
+  async readDeltaRequests(tournamentId: string, limit = 500): Promise<DeltaRequestBatch | undefined> {
+    const result = await this.pool.query(
+      `SELECT seq::text AS seq, intents, attempts FROM projection_delta_requests
+        WHERE tournament_id = $1 ORDER BY seq ASC LIMIT $2`,
+      [tournamentId, limit],
+    );
+    if (!result.rows.length) return undefined;
+    return {
+      tournamentId,
+      upToSeq: result.rows[result.rows.length - 1].seq,
+      intents: result.rows.flatMap((row) => (Array.isArray(row.intents) ? row.intents : [])),
+      attempts: Math.max(...result.rows.map((row) => Number(row.attempts))),
+    };
+  }
+
+  async completeDeltas({
+    tournamentId,
+    upToSeq,
+    updatedAt,
+    deltas,
+  }: {
+    tournamentId: string;
+    upToSeq: string;
+    updatedAt: string;
+    deltas: ProjectionDelta[];
+  }): Promise<FencedEnqueueResult> {
+    return this.inTransaction(async (client) => {
+      const outcome = await this.fencedInsert(client, tournamentId, updatedAt, deltas);
+      if (outcome !== 'changed') await this.deleteDeltaRequests(client, tournamentId, upToSeq);
+      return outcome;
+    });
+  }
+
+  async completeDeltasLocked({
+    tournamentId,
+    upToSeq,
+    build,
+  }: {
+    tournamentId: string;
+    upToSeq: string;
+    build: (source: ProjectionSource) => Promise<ProjectionDelta[]>;
+  }): Promise<FencedEnqueueResult> {
+    return this.inTransaction(async (client) => {
+      // The share lock first: from here no save of this tournament can commit until this transaction ends, so the
+      // record read below is the stored one when the deltas are inserted.
+      const locked = await client.query(
+        'SELECT tournament_id, data, updated_at::text AS updated_at FROM tournaments WHERE tournament_id = $1 FOR SHARE',
+        [tournamentId],
+      );
+      if (!locked.rows.length) {
+        await this.deleteDeltaRequests(client, tournamentId, upToSeq);
+        return 'missing';
+      }
+      const [row] = await placeShardedRecords(client, locked.rows);
+      const deltas = await build({ tournamentRecord: row.data, updatedAt: row.updated_at });
+      await this.insertChunks(client, deltas);
+      await this.deleteDeltaRequests(client, tournamentId, upToSeq);
+      return 'enqueued';
+    });
+  }
+
+  async recordDeltaFailure(tournamentId: string, upToSeq: string, error: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE projection_delta_requests SET attempts = attempts + 1, last_error = $3
+        WHERE tournament_id = $1 AND seq <= $2::bigint`,
+      [tournamentId, upToSeq, error.slice(0, 2000)],
+    );
+  }
+
+  private async deleteDeltaRequests(client: PoolClient, tournamentId: string, upToSeq: string): Promise<void> {
+    await client.query('DELETE FROM projection_delta_requests WHERE tournament_id = $1 AND seq <= $2::bigint', [
+      tournamentId,
+      upToSeq,
+    ]);
+  }
+
   private async request(
     table: RequestTable,
     tournamentIds: string[],

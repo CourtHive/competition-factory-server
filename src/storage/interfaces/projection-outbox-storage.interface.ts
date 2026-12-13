@@ -71,6 +71,20 @@ export interface SnapshotRequest {
   attempts: number;
 }
 
+/**
+ * A tournament's pending projection intents (migration 073), read in seq order for one off-lock build. `upToSeq` is the
+ * last row read: completing the build deletes exactly those rows, so a mutation that committed meanwhile keeps its own.
+ */
+export interface DeltaRequestBatch {
+  tournamentId: string;
+  /** `seq::text` of the last row in the batch (BIGSERIAL, so kept as text). */
+  upToSeq: string;
+  /** The intents of every row in the batch, in seq order. Typed loosely: storage does not depend on the projection module. */
+  intents: any[];
+  /** The highest attempt count among the rows read. */
+  attempts: number;
+}
+
 export interface IProjectionOutboxStorage {
   /** True only when a pg pool exists AND PROJECTION_OUTBOX_ENABLED=true. */
   readonly isEnabled: boolean;
@@ -132,4 +146,36 @@ export interface IProjectionOutboxStorage {
   }): Promise<FencedEnqueueResult>;
   /** Count a failed documents build against its request. */
   recordParticipantDocumentFailure(tournamentId: string, error: string): Promise<void>;
+  /**
+   * Record, inside the save's tournament lock and transaction, the projection intents a mutation raised: one row per
+   * tournament (PROJECTION_DELTA_MODE=deferred; migration 073). Same savepoint and transaction rules as
+   * `requestSnapshots`. Entries without intents are skipped.
+   */
+  requestDeltas(entries: { tournamentId: string; intents: any[] }[], options?: { client?: any }): Promise<void>;
+  /** Tournaments with pending intents, oldest first, at most `limit`; only rows still under `maxAttempts`. */
+  pendingDeltaTournaments(limit: number, maxAttempts?: number): Promise<string[]>;
+  /** A tournament's pending intents, in seq order, at most `limit` rows. Undefined when none are pending. */
+  readDeltaRequests(tournamentId: string, limit?: number): Promise<DeltaRequestBatch | undefined>;
+  /**
+   * The producer's optimistic commit, in ONE transaction: the `enqueueIfUnchanged` fence, the deltas, and the deletion
+   * of the batch's rows (`seq <= upToSeq`). 'changed' writes and deletes nothing; 'missing' deletes the rows.
+   */
+  completeDeltas(params: {
+    tournamentId: string;
+    upToSeq: string;
+    updatedAt: string;
+    deltas: ProjectionDelta[];
+  }): Promise<FencedEnqueueResult>;
+  /**
+   * The producer's pessimistic commit, used after repeated 'changed' outcomes: in ONE transaction, share-lock the
+   * tournaments row (a save waits for it), read the record, build, enqueue and delete the batch's rows. Guarantees
+   * progress for a tournament written faster than a build completes, at the cost of delaying its saves for one build.
+   */
+  completeDeltasLocked(params: {
+    tournamentId: string;
+    upToSeq: string;
+    build: (source: ProjectionSource) => Promise<ProjectionDelta[]>;
+  }): Promise<FencedEnqueueResult>;
+  /** Count a failed build against the batch's rows (`seq <= upToSeq`), keeping the error for an operator. */
+  recordDeltaFailure(tournamentId: string, upToSeq: string, error: string): Promise<void>;
 }

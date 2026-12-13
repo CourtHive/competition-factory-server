@@ -38,8 +38,9 @@ module.exports = {
       },
     },
     {
-      // Builds the read-model snapshot spans that wholesale saves request when PROJECTION_SNAPSHOT_MODE=deferred,
-      // off Factory-Server's event loop. Idle while the mode is inline (Mentat/planning/CFS_LARGE_SAVES.md §10).
+      // Builds, off Factory-Server's event loop and outside every tournament lock: the read-model deltas mutations record
+      // as intents when PROJECTION_DELTA_MODE=deferred, the snapshot spans wholesale saves request when
+      // PROJECTION_SNAPSHOT_MODE=deferred (Mentat/planning/CFS_LARGE_SAVES.md §10), and public participant documents.
       name: 'Projection-Producer',
       script: 'build/src/projection-producer.main.js',
       watch: false,
