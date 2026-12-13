@@ -1,5 +1,7 @@
 import type { AuditRow } from '../db.js';
 
+export const SCHEDULING_REPORT_VERSION = 2;
+
 const SCHEDULE_METHODS = new Set([
   'bulkScheduleMatchUps',
   'scheduleMatchUp',
@@ -23,6 +25,8 @@ export function condenseSchedulingChurn(rows: AuditRow[]) {
   const condensed: any[] = [];
 
   for (const row of rows) {
+    // A rejected or partially applied command does not establish which schedule changes took effect.
+    if (row.status !== 'applied') continue;
     const methods = Array.isArray(row.methods) ? row.methods : [];
     for (const m of methods) {
       if (!SCHEDULE_METHODS.has(m.method)) continue;
@@ -53,5 +57,5 @@ export function condenseSchedulingChurn(rows: AuditRow[]) {
     }
   }
 
-  return { columns, rows: condensed };
+  return { columns, rows: condensed, reportVersion: SCHEDULING_REPORT_VERSION };
 }
