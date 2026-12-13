@@ -147,8 +147,12 @@ export async function executionQueue(
 
     const mutationResult = await runWithRequestContext(requestContext, async () =>
       asyncGlobalState.runWithInstanceState(async () =>
-        withTournamentLock(tournamentIds, () =>
-          runDurableCommand(payload, services?.commandReceipts, async () => {
+        withTournamentLock(tournamentIds, async () => {
+          // OWNERSHIP (CFS_OWNER_EPOCH_GRANTS): claim before the read, inside the lock and outside the command's
+          // transaction. Claimed at save time instead, a write another process committed between this read and the
+          // claim would be in neither the read nor fenced, and this save would replace it.
+          await storage?.claimTournaments?.(tournamentIds);
+          return runDurableCommand(payload, services?.commandReceipts, async () => {
             // LOAD PROFILE (Stage 0 of tournament-affinity sharding): the clock
             // starts after the lock is acquired, so what is measured is the work
             // itself — fetch, mutate, save — and not time spent queueing behind
@@ -333,8 +337,8 @@ export async function executionQueue(
                   }
                 : innerResult;
             return serverUpdatedAt ? { ...canonicalResult, serverUpdatedAt, previousServerUpdatedAt } : canonicalResult;
-          }),
-        ),
+          });
+        }),
       ),
     );
 
