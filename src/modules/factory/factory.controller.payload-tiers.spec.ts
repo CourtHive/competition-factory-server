@@ -48,6 +48,9 @@ describe('FactoryController — eventdata payload tiers', () => {
     } as unknown as TournamentBroadcastService;
     cache = {
       get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      mget: vi.fn(async (keys: string[]) =>
+        keys.map((key) => (key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      ),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     };

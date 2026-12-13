@@ -57,6 +57,7 @@ describe('POST /factory/matchups cache key', () => {
     const entries = new Map<string, any>();
     const cache: any = {
       get: vi.fn(async (key: string) => entries.get(key)),
+      mget: vi.fn(async (keys: string[]) => keys.map((key) => entries.get(key))),
       set: vi.fn((key: string, value: any) => entries.set(key, value)),
       del: vi.fn(async (key: string) => entries.delete(key)),
     };

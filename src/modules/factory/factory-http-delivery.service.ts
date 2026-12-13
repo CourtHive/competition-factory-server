@@ -79,10 +79,11 @@ export class FactoryHttpDelivery {
     const tier = entity || key.startsWith(ROSTER_KEY_PREFIX) ? prefix : 'aggregate';
     const scopes = [`http-generation|${tid}|${tier}`];
     if (entity) scopes.push(`http-entity|${key}`);
+    // One batched lookup for every scope of the key, so a hit costs one extra cache round trip, not one per scope.
+    const existing = await this.cacheManager.mget<string>(scopes);
     const versions = await Promise.all(
-      scopes.map(async (scope) => {
-        const existing = await this.cacheManager.get<string>(scope);
-        if (typeof existing === 'string') return existing;
+      scopes.map(async (scope, i) => {
+        if (typeof existing[i] === 'string') return existing[i];
         // Expired/evicted markers receive a fresh namespace. Concurrent initializers
         // can cause an extra miss, but cannot make an old namespace current again.
         const version = randomUUID();
