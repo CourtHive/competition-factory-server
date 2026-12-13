@@ -89,6 +89,8 @@ When a tournament is modified — whether by a TMX client via Socket.IO or an ex
 
 Broadcasting is handled by `TournamentBroadcastService`, a shared service used by both `TmxGateway` and `FactoryController`. See [Public Notifications](?path=/docs/architecture-public-notifications--docs) for details on consuming public updates from external applications.
 
+By default a broadcast reaches only the sockets connected to the process that issued it. A deployment that runs several CFS processes sets `SOCKET_IO_REDIS_ADAPTER=true`: `main.ts` then installs `RedisStreamsIoAdapter` (`configureSocketIoTransport`), which puts a Redis streams adapter under the root Socket.IO server, so every namespace fans out across processes. See [Configuration](?path=/docs/getting-started-configuration--docs).
+
 ## Key Files
 
 <table>
