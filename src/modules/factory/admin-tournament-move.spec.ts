@@ -79,6 +79,7 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
   let auditService: AuditService;
   let service: AdminTournamentMoveService;
   const broadcast = { broadcastTournamentReplaced: vi.fn() };
+  const delivery = { invalidateTournamentCache: vi.fn(async () => undefined) };
   const previousEnv = { outbox: process.env.PROJECTION_OUTBOX_ENABLED, mode: process.env.PROJECTION_SNAPSHOT_MODE };
 
   const q = async (sql: string, params: any[] = []): Promise<any[]> =>
@@ -169,6 +170,7 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
       new PostgresTournamentProvisionerStorage(pool),
       new PostgresAssignmentStorage(pool),
       new PostgresGrantStorage(pool),
+      delivery as any,
     );
   });
 
@@ -178,6 +180,7 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
     // decide which path these tests exercise. Inline is the default; the deferred tests below opt in.
     delete process.env.PROJECTION_SNAPSHOT_MODE;
     broadcast.broadcastTournamentReplaced.mockReset();
+    delivery.invalidateTournamentCache.mockClear();
     await pool.query(
       `TRUNCATE tournaments, calendar_tournaments, command_receipts, projection_queue, projection_snapshot_requests,
         audit_log, tournament_assignments, tournament_grants, tournament_provisioner, provisioner_providers,
@@ -274,6 +277,9 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
       reason: MOVE_REASON,
       serverUpdatedAt: result.serverUpdatedAt,
     });
+    // Cached reads of the tournament named the old provider: they are evicted once the move has committed.
+    expect(delivery.invalidateTournamentCache).toHaveBeenCalledTimes(1);
+    expect(delivery.invalidateTournamentCache).toHaveBeenCalledWith([T]);
   });
 
   it('deferred snapshot mode: records a snapshot request for the producer instead of building the span', async () => {
@@ -301,6 +307,7 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
     expect((await bindings()).column).toBe(FROM);
     expect(await q(`SELECT * FROM $S.projection_snapshot_requests`)).toEqual([]);
     expect(broadcast.broadcastTournamentReplaced).not.toHaveBeenCalled();
+    expect(delivery.invalidateTournamentCache).not.toHaveBeenCalled();
   });
 
   it('a dry run returns the plan and writes nothing', async () => {
@@ -398,6 +405,7 @@ describe('AdminTournamentMoveService — move a tournament between providers', (
     expect(await q(`SELECT * FROM $S.tournament_assignments`)).toHaveLength(1);
     expect(await q(`SELECT * FROM $S.projection_queue WHERE row_data->>'provider_id' = $1`, [TO])).toEqual([]);
     expect(broadcast.broadcastTournamentReplaced).not.toHaveBeenCalled();
+    expect(delivery.invalidateTournamentCache).not.toHaveBeenCalled();
   });
 
   it.each([
