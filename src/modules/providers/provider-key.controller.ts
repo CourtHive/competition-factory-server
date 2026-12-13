@@ -13,7 +13,7 @@ import {
 import { tournamentGovernor } from 'competition-factory';
 
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
-import { FactoryService } from '../factory/factory.service';
+import { FactoryHttpDelivery } from '../factory/factory-http-delivery.service';
 
 import { ProviderApiKeyGuard } from './provider-api-key.guard';
 
@@ -31,7 +31,7 @@ import { ProviderApiKeyGuard } from './provider-api-key.guard';
 @UseGuards(ProviderApiKeyGuard)
 export class ProviderKeyController {
   constructor(
-    private readonly factoryService: FactoryService,
+    private readonly delivery: FactoryHttpDelivery,
     private readonly tournamentStorageService: TournamentStorageService,
   ) {}
 
@@ -108,7 +108,7 @@ export class ProviderKeyController {
         return { error: 'Tournament record could not be migrated', tournamentId: record?.tournamentId };
     }
 
-    return this.factoryService.saveTournamentRecords({ tournamentRecords: records }, req.user, req.userContext);
+    return this.delivery.saveTournamentRecords({ tournamentRecords: records }, req.user, req.userContext);
   }
 
   @Get('tournaments/:tournamentId')

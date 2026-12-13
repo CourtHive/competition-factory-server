@@ -92,7 +92,7 @@ export class FactoryController {
   }
 
   private invalidateTournamentCache(...args: Parameters<FactoryHttpDelivery['invalidateTournamentCache']>) {
-    this.httpDelivery.invalidateTournamentCache(...args);
+    return this.httpDelivery.invalidateTournamentCache(...args);
   }
 
   @Get()
@@ -388,7 +388,7 @@ export class FactoryController {
         previousServerUpdatedAt: result.previousServerUpdatedAt,
       });
       this.broadcastService.broadcastPublicNotices(payload, publicNotices);
-      this.invalidateTournamentCache(
+      await this.invalidateTournamentCache(
         payload.tournamentIds,
         result?.evictedEventKeys,
         undefined,
@@ -541,7 +541,7 @@ export class FactoryController {
   @Post('save')
   @Roles([CLIENT, ADMIN, SUPER_ADMIN])
   @HttpCode(HttpStatus.OK)
-  saveTournamentRecords(
+  async saveTournamentRecords(
     @Body() std: SaveTournamentRecordsDto,
     @User() user?: any,
     @UserCtx() userContext?: UserContext,
@@ -554,7 +554,7 @@ export class FactoryController {
         : { ...std, commandActor: user?.userId ?? user?.sub ?? user?.email, commandFingerprint: saveFingerprint(std) };
     // A provisioner's create path: the service stamps the tournament_provisioner ownership row on creation.
     const provisionerContext = req?.provisioner ? { provisionerId: req.provisioner.provisionerId } : undefined;
-    return this.factoryService.saveTournamentRecords(payload, user, userContext, provisionerContext);
+    return this.httpDelivery.saveTournamentRecords(payload, user, userContext, provisionerContext);
   }
 
   // Apply the provider's selected participant-privacy policy to its existing
