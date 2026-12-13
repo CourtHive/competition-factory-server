@@ -82,6 +82,7 @@ d('optional record sharding, dual-write (real Postgres)', () => {
       '067-shard-cache-revisions.sql',
       '068-shards-are-the-record.sql',
       '071-shard-participants-row.sql',
+      '072-match-up-index-lock-free.sql',
     ]) {
       await pool.query(migration(file));
     }
@@ -93,8 +94,9 @@ d('optional record sharding, dual-write (real Postgres)', () => {
     await pool?.end();
   });
 
-  it('071 is idempotent', async () => {
+  it('071 and 072 are idempotent', async () => {
     await pool.query(migration('071-shard-participants-row.sql'));
+    await pool.query(migration('072-match-up-index-lock-free.sql'));
   });
 
   it('refuses to shard a tournament until sharding is enabled', async () => {
@@ -181,6 +183,49 @@ d('optional record sharding, dual-write (real Postgres)', () => {
       const after = await versions();
       const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
       expect(changed).toEqual([`draw:${drawA.drawId}`]);
+    });
+
+    it('keeping match_up_index in step locks no row whose matchUp did not move (072)', async () => {
+      const record = RECORDS.elimination();
+      await save(record);
+      await pool.query("SELECT set_tournament_storage_layout($1, 'sharded')", [record.tournamentId]);
+      // A row lock (ON CONFLICT DO UPDATE takes one before its WHERE is checked) stamps the row's xmax.
+      const index = async () =>
+        one(
+          `SELECT count(*)::int AS rows, count(*) FILTER (WHERE xmax::text <> '0')::int AS locked
+             FROM match_up_index WHERE tournament_id = $1`,
+          [record.tournamentId],
+        );
+      const indexed = await index();
+      expect(indexed.rows).toBeGreaterThan(0);
+      expect(indexed.locked).toBe(0);
+
+      // a whole-record save goes through shard_tournament
+      tournamentEngine.setState(record);
+      const [drawA] = record.events[0].drawDefinitions;
+      const target: any = (tournamentEngine.allTournamentMatchUps({ inContext: true }).matchUps ?? [])
+        .filter(({ drawId }: any) => drawId === drawA.drawId)
+        .sort((a: any, b: any) => b.roundNumber - a.roundNumber)[0];
+      const result: any = tournamentEngine.setMatchUpStatus({
+        matchUpId: target.matchUpId,
+        drawId: drawA.drawId,
+        outcome: { matchUpStatus: 'TO_BE_PLAYED' },
+      });
+      expect(result.success).toBe(true);
+      await save(tournamentEngine.getTournament().tournamentRecord);
+      expect(await index()).toEqual(indexed);
+
+      // a partial save's draw write goes through index_tournament_draw_match_ups
+      await pool.query(
+        `SELECT index_tournament_draw_match_ups($1,
+                  (SELECT jsonb_agg(jsonb_build_object('event_ord', event_ord, 'ord', ord, 'event_id', event_id,
+                                                       'draw_id', draw_id, 'draw', draw))
+                     FROM draw_definitions WHERE tournament_id = $1),
+                  ARRAY[$2])`,
+        [record.tournamentId, drawA.drawId],
+      );
+      expect(await index()).toEqual(indexed);
+      expect(await drift()).toEqual([]);
     });
 
     it('fetchMatchUpDraws answers from the index for a sharded tournament only', async () => {
