@@ -1,5 +1,4 @@
-import { condenseAll, condenseOne, REPORT_TYPES } from './condense.js';
-import { getSummary } from './db.js';
+import { condenseAll, condenseOne, getCurrentSummary, REPORT_TYPES } from './condense.js';
 
 import type { Router } from 'express';
 import type pg from 'pg';
@@ -35,10 +34,10 @@ export function registerRoutes(router: Router, pool: pg.Pool): void {
     }
   });
 
-  // Fetch existing summary without re-condensing
+  // Fetch a previously condensed report, upgrading older scheduling summaries on read.
   router.get('/summary/:tournamentId/:reportType', async (req, res) => {
     try {
-      const summary = await getSummary(pool, req.params.tournamentId, req.params.reportType);
+      const summary = await getCurrentSummary(pool, req.params.tournamentId, req.params.reportType);
       if (!summary) {
         res.status(404).json({ error: 'No summary found' });
         return;

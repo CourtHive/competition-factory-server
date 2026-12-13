@@ -1,4 +1,4 @@
-import { commandTransaction } from './commandTransaction';
+import { commandTransaction, runCommittedEffects } from './commandTransaction';
 import { PG_POOL } from './postgres.config';
 import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
@@ -116,13 +116,7 @@ export class CommandReceipts {
     // A lost connection during COMMIT is uncertain. No response is acknowledged; the next send
     // checks the durable receipt. Effects only run after a known successful commit.
     // The command is committed: a failed effect is logged, never reported as a failed command.
-    for (const effect of effects) {
-      try {
-        await effect();
-      } catch (error) {
-        Logger.error(`Post-commit effect failed: ${String(error)}`, 'CommandReceipts');
-      }
-    }
+    await runCommittedEffects(effects);
     return result;
   }
 }
