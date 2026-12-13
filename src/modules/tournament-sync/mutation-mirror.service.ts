@@ -152,8 +152,16 @@ export class MutationMirrorService implements OnModuleInit, OnModuleDestroy {
       methods: entry.methods,
     });
     const response = await fetch(url, { method: 'POST', headers, body });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = (await response.json()) as {
+      success?: boolean;
+      error?: string | { message?: string; code?: string };
+    } | null;
+    if (result?.success !== true || result.error) {
+      const reason = result?.error;
+      throw new Error(
+        typeof reason === 'string' ? reason : (reason?.message ?? reason?.code ?? 'Upstream did not confirm mutation'),
+      );
     }
   }
 
