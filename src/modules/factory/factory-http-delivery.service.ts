@@ -161,16 +161,17 @@ export class FactoryHttpDelivery {
     const topics = noticeTopics ?? [];
     const rosterUnchanged = topics.length > 0 && topics.every((t) => ROSTER_SAFE_TOPICS.has(t));
 
+    const sweptTiers = PER_ENTITY_PREFIXES.filter((prefix) => !narrow || unnarrowable.has(prefix)).map((prefix) =>
+      prefix.slice(0, -1),
+    );
+    sweptTiers.push('aggregate');
+    if (!rosterUnchanged) sweptTiers.push('gtp');
     const pending: Promise<unknown>[] = [];
     const rotate = (scope: string) => pending.push(this.cacheManager.set(scope, randomUUID(), 2 * CACHE_TTL_MS));
     for (const key of evicted) rotate(`http-entity|${key}`);
     for (const tid of tournamentIds) {
       if (!tid || typeof tid !== 'string') continue;
-      rotate(`http-generation|${tid}|aggregate`);
-      if (!rosterUnchanged) rotate(`http-generation|${tid}|gtp`);
-      for (const prefix of PER_ENTITY_PREFIXES) {
-        if (!narrow || unnarrowable.has(prefix)) rotate(`http-generation|${tid}|${prefix.slice(0, -1)}`);
-      }
+      for (const tier of sweptTiers) rotate(`http-generation|${tid}|${tier}`);
       const keys = this.cacheKeysByTournament.get(tid);
       if (!keys) continue;
       const retained = new Set<string>();
