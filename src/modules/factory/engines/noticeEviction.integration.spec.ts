@@ -81,6 +81,39 @@ describe('cache eviction against real factory notices', () => {
     expect(evicted).toContain(`gsd|${tournamentId}|${loserDest.structureId}`);
   });
 
+  it('a change only the draw notice announces evicts every structure of the draw', () => {
+    // A rename raises no matchUp or position notice. The draw notice names at most one structure, so
+    // sparing the others served them stale for the full TTL.
+    const evicted = new Set<string>();
+    const unnarrowable = new Set<string>();
+    const handler = subscriptionHandlers[topicConstants.MODIFY_DRAW_DEFINITION];
+    globalState.setSubscriptions({
+      subscriptions: {
+        [topicConstants.MODIFY_DRAW_DEFINITION]: (params: any[]) =>
+          runWithRequestContext(
+            { evictedEventKeys: evicted, unnarrowablePrefixes: unnarrowable, publicNotices: [] },
+            () => handler(params),
+          ),
+      },
+    });
+    const {
+      tournamentRecord: { tournamentId },
+      drawIds: [drawId],
+    } = mocksEngine.generateTournamentRecord({ drawProfiles: [{ drawSize: 8, drawType: 'COMPASS' }], setState: true });
+    const structures: any[] = (tournamentEngine.getEvent({ drawId }) as any).drawDefinition.structures;
+    expect(structures.length).toBeGreaterThan(1);
+
+    const result: any = tournamentEngine.renameStructures({
+      drawId,
+      structureDetails: [{ structureId: structures[0].structureId, structureName: 'Renamed' }],
+    });
+    expect(result.success).toEqual(true);
+    globalState.setSubscriptions({ subscriptions: {} });
+
+    for (const { structureId } of structures) expect([...evicted]).toContain(`gsd|${tournamentId}|${structureId}`);
+    expect([...unnarrowable]).toEqual([]);
+  });
+
   it('round robin reports the GROUP structure, matching the inContext vocabulary', () => {
     const { evicted, unnarrowable, tournamentId, target } = runScore('ROUND_ROBIN');
 

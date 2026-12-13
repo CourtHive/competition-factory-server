@@ -445,6 +445,20 @@ export const subscriptionHandlers = {
       // The drawId is nested — this topic has no top-level one. Covers draw-shape changes that never
       // emit a MODIFY_MATCHUP (structure edits, seeding), which would otherwise leave `gdd|` stale.
       evictDrawData(item?.tournamentId, item?.drawDefinition?.drawId);
+      // Every structure of the draw goes. The notice is per draw: its `structureId` names at most one
+      // of the structures a call changed, and a change it alone announces (a rename, a format, an
+      // attached or reset structure) has no other notice to evict `gsd|` for it. A draw that arrives
+      // without its structures cannot be attributed, so `gsd|` is not spared at all.
+      // A round robin's groups are structures inside its container, and are read by their own ids.
+      const structures = item?.drawDefinition?.structures;
+      if (!structures?.length) evictStructureData(item?.tournamentId, undefined);
+      const evictWithin = (within: any[] = []) => {
+        for (const structure of within) {
+          evictStructureData(item?.tournamentId, structure?.structureId);
+          evictWithin(structure?.structures);
+        }
+      };
+      evictWithin(structures);
     }
   },
   [topicConstants.ADD_PARTICIPANTS]: (params) => {

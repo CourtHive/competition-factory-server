@@ -94,7 +94,7 @@ describe('getMutationEngine — cache eviction attribution', () => {
   });
 
   it('MODIFY_DRAW_DEFINITION evicts the event AND draw tiers, taking drawId from the nested draw', () => {
-    const { evicted, unnarrowable } = fireWithContext(topicConstants.MODIFY_DRAW_DEFINITION, [
+    const { evicted } = fireWithContext(topicConstants.MODIFY_DRAW_DEFINITION, [
       { tournamentId: 't1', eventId: 'e1', drawDefinition: { drawId: 'd1' } },
     ]);
 
@@ -108,7 +108,40 @@ describe('getMutationEngine — cache eviction attribution', () => {
     expect(evicted).toContain('gdd|t1|d1');
     expect(evicted).toContain('gdd|t1|d1|s');
     expect(evicted).toContain('gdd|t1|d1|n');
+  });
+
+  it('MODIFY_DRAW_DEFINITION evicts EVERY structure of the draw, whichever one the notice names', () => {
+    // The notice is keyed per draw and names at most one structure. A change it alone announces (a
+    // rename, a format, a reset or attached structure) reaches no other handler, so sparing the
+    // structures it does not name served them stale for the full TTL.
+    const { evicted, unnarrowable } = fireWithContext(topicConstants.MODIFY_DRAW_DEFINITION, [
+      {
+        tournamentId: 't1',
+        eventId: 'e1',
+        structureId: 's2',
+        drawDefinition: {
+          drawId: 'd1',
+          // a round robin's groups sit inside their container and are read by their own ids
+          structures: [
+            { structureId: 's1' },
+            { structureId: 's2' },
+            { structureId: 's3', structures: [{ structureId: 'g1' }] },
+          ],
+        },
+      },
+    ]);
+
+    expect(evicted).toEqual(expect.arrayContaining(['gsd|t1|s1', 'gsd|t1|s2', 'gsd|t1|s3', 'gsd|t1|g1']));
     expect(unnarrowable).toEqual([]);
+  });
+
+  it('MODIFY_DRAW_DEFINITION without the structures of its draw spares no structure key', () => {
+    const { evicted, unnarrowable } = fireWithContext(topicConstants.MODIFY_DRAW_DEFINITION, [
+      { tournamentId: 't1', eventId: 'e1', structureId: 's2', drawDefinition: { drawId: 'd1' } },
+    ]);
+
+    expect(evicted.filter((key: string) => key.startsWith('gsd|'))).toEqual([]);
+    expect(unnarrowable).toEqual(['gsd|']);
   });
 
   it('MODIFY_POSITION_ASSIGNMENTS attributes the DESTINATION structure of a cross-structure move', () => {
