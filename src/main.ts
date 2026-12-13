@@ -3,7 +3,7 @@ import 'core-js/actual/array/to-sorted';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { version as serverVersion } from '../package.json';
 import { AppModule } from './modules/app/app.module';
-import { resolveCorsOrigins } from './common/cors';
+import { buildCorsOptions } from './common/cors';
 import { LOG_LEVELS } from './common/logLevels';
 import { ConfigService } from '@nestjs/config';
 import { version } from 'competition-factory';
@@ -32,25 +32,7 @@ async function bootstrap() {
   const { pinnedAt } = configureCompetitionClock();
   if (pinnedAt) new Logger('CompetitionClock').warn(`factory clocks PINNED at ${pinnedAt} (${COMPETITION_CLOCK_ENV})`);
   const app = await NestFactory.create(AppModule, { logger: LOG_LEVELS });
-  app.enableCors({
-    // PUT/PATCH/DELETE back the console's edit flows (provider settings, user +
-    // provisioner management). Same-origin in prod (NGINX), but cross-origin in
-    // dev/e2e (console on a separate Vite port) — without these the browser
-    // blocks the preflight and the edit silently fails (net::ERR_FAILED).
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'If-None-Match'],
-    // Browsers hide non-safelisted response headers from cross-origin
-    // JavaScript by default. `ETag` is what TMX's i18n runtime-loader
-    // reads to detect locale versions and populate its localStorage
-    // cache — without exposing it explicitly here, `response.headers.etag`
-    // is `undefined` in the browser, the cache is never written, and
-    // language switching silently falls back to English on reload.
-    exposedHeaders: ['ETag'],
-    // Allowlist-driven: set CFS_CORS_ORIGINS (comma-separated) in prod to lock
-    // this to known first-party + provider white-label origins. Unset → '*'
-    // (unchanged behavior). Same var gates the /tmx and /hiveid socket gateways.
-    origin: resolveCorsOrigins(process.env.CFS_CORS_ORIGINS),
-  });
+  app.enableCors(buildCorsOptions());
 
   // Prevent browsers from MIME-sniffing a response away from its declared
   // Content-Type — a cheap defense against content-sniffing XSS on the JSON

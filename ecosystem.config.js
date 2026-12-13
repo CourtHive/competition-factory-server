@@ -48,6 +48,21 @@ module.exports = {
         NODE_ENV: 'production',
       },
     },
+    // CFS-Router (Mentat/planning/CFS_HIVE_ROUTING_DESIGN.md, R0): the routing proxy in pass-through mode. DISABLED
+    // on purpose: no deployment starts it until a host has decided to put it between nginx and CFS. It is measured
+    // on the rig first. To run it, uncomment the entry and point nginx at CFS_ROUTER_PORT instead of APP_PORT.
+    // {
+    //   name: 'CFS-Router',
+    //   script: 'build/src/router.main.js',
+    //   watch: false,
+    //   env: {
+    //     NODE_ENV: 'production',
+    //     CFS_ROUTER_HOST: process.env.CFS_ROUTER_HOST || '127.0.0.1',
+    //     CFS_ROUTER_PORT: process.env.CFS_ROUTER_PORT || '8386',
+    //     // Required; the router refuses to start without one.
+    //     CFS_ROUTER_UPSTREAMS: process.env.CFS_ROUTER_UPSTREAMS || 'http://127.0.0.1:8383',
+    //   },
+    // },
     // TMX Assistant runs from its own repo with its own ecosystem.config.cjs.
     // Managed by mentat-push-tmx-assistant.sh, NOT by this file.
   ],

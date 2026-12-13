@@ -45,6 +45,11 @@ describe('ecosystem.config.js', () => {
     expect(names).not.toContain('hive-db');
   });
 
+  it('does not start the routing proxy (R0 ships it as a commented-out example only)', () => {
+    const scripts = config.apps.map((a) => a.script);
+    expect(scripts).not.toContain('build/src/router.main.js');
+  });
+
   describe('Factory-Server', () => {
     it('runs build/src/main.js', () => {
       const app = config.apps.find((a) => a.name === 'Factory-Server');
