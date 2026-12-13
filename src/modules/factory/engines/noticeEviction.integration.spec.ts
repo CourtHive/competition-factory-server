@@ -100,7 +100,7 @@ describe('cache eviction against real factory notices', () => {
       tournamentRecord: { tournamentId },
       drawIds: [drawId],
     } = mocksEngine.generateTournamentRecord({ drawProfiles: [{ drawSize: 8, drawType: 'COMPASS' }], setState: true });
-    const structures: any[] = tournamentEngine.getEvent({ drawId }).drawDefinition.structures;
+    const structures: any[] = (tournamentEngine.getEvent({ drawId }) as any).drawDefinition.structures;
     expect(structures.length).toBeGreaterThan(1);
 
     const result: any = tournamentEngine.renameStructures({
