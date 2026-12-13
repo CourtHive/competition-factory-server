@@ -57,6 +57,7 @@ describe('POST /factory/matchups cache key', () => {
     const entries = new Map<string, any>();
     const cache: any = {
       get: vi.fn(async (key: string) => entries.get(key)),
+      mget: vi.fn(async (keys: string[]) => keys.map((key) => entries.get(key))),
       set: vi.fn((key: string, value: any) => entries.set(key, value)),
       del: vi.fn(async (key: string) => entries.delete(key)),
     };
@@ -90,7 +91,9 @@ describe('POST /factory/matchups cache key', () => {
     await controller.getMatchUps({ tournamentId: 't1', matchUpStatuses: ['IN_PROGRESS', 'COMPLETED'] } as any);
     expect(service.getMatchUps).toHaveBeenCalledTimes(1);
     // Write eviction finds a tournament's keys by segment [1] (trackTournamentKey).
-    expect([...entries.keys()]).toEqual(['gmr|t1|s:COMPLETED,IN_PROGRESS']);
+    expect([...entries.keys()].filter((key) => key.startsWith('gmr|')).map((key) => key.split('|@|')[0])).toEqual([
+      'gmr|t1|s:COMPLETED,IN_PROGRESS',
+    ]);
   });
 
   it("evicts every filtered variant on a write to the tournament, and spares another tournament's", async () => {
@@ -99,7 +102,9 @@ describe('POST /factory/matchups cache key', () => {
     await controller.getMatchUps({ tournamentId: 't1', drawId: 'd1' } as any);
     await controller.getMatchUps({ tournamentId: 't1', eventId: 'e1', matchUpStatuses: ['COMPLETED'] } as any);
     await controller.getMatchUps({ tournamentId: 't2', drawId: 'd1' } as any);
-    (controller as any).invalidateTournamentCache(['t1']);
-    expect([...entries.keys()]).toEqual(['gmr|t2|d:d1']);
+    await (controller as any).invalidateTournamentCache(['t1']);
+    expect([...entries.keys()].filter((key) => key.startsWith('gmr|')).map((key) => key.split('|@|')[0])).toEqual([
+      'gmr|t2|d:d1',
+    ]);
   });
 });

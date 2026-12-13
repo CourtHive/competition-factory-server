@@ -1,3 +1,6 @@
+import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
+import { randomUUID } from 'node:crypto';
+import { CACHE_TTL_MS } from './functions/private/warmEventDataCache';
 import { TournamentBroadcastService } from '../messaging/broadcast/tournament-broadcast.service';
 import { ROSTER_SAFE_TOPICS } from './engines/getMutationEngine';
 import { CACHE_MANAGER, Cache } from '@nestjs/cache-manager';
@@ -67,19 +70,43 @@ export class FactoryHttpDelivery {
     }
   }
 
+  // Each read captures its shared scope before it loads the record. A committed
+  // mutation rotates the affected scopes. An older fill can finish, but readers
+  // on any instance will only look up the current generation.
+  private async cacheAddress(key: string): Promise<string> {
+    const [prefix, tid] = key.split('|');
+    const entity = PER_ENTITY_PREFIXES.some((p) => key.startsWith(p));
+    const tier = entity || key.startsWith(ROSTER_KEY_PREFIX) ? prefix : 'aggregate';
+    const scopes = [`http-generation|${tid}|${tier}`];
+    if (entity) scopes.push(`http-entity|${key}`);
+    // One batched lookup for every scope of the key, so a hit costs one extra cache round trip, not one per scope.
+    const existing = await this.cacheManager.mget<string>(scopes);
+    const versions = await Promise.all(
+      scopes.map(async (scope, i) => {
+        if (typeof existing[i] === 'string') return existing[i];
+        // Expired/evicted markers receive a fresh namespace. Concurrent initializers
+        // can cause an extra miss, but cannot make an old namespace current again.
+        const version = randomUUID();
+        await this.cacheManager.set(scope, version, 2 * CACHE_TTL_MS);
+        return version;
+      }),
+    );
+    return `${key}|@|${versions.join('.')}`;
+  }
+
   async cacheFx(key, fx, params) {
-    if (key && typeof key === 'string') {
-      const cachedData: any = await this.cacheManager.get(key);
-      if (cachedData) {
-        if (typeof cachedData === 'object') cachedData._cached = true;
-        Logger.verbose(`Cache hit: ${key}`);
-        return cachedData;
-      }
+    if (!key || typeof key !== 'string') return fx(params);
+    const address = await this.cacheAddress(key);
+    const cachedData: any = await this.cacheManager.get(address);
+    if (cachedData) {
+      if (typeof cachedData === 'object') cachedData._cached = true;
+      Logger.verbose(`Cache hit: ${key}`);
+      return cachedData;
     }
     const result = await fx(params);
-    if (!result.error && key && typeof key === 'string') {
-      this.cacheManager.set(key, result, 60 * 3 * 1000); // 3 minutes
-      this.trackTournamentKey(key);
+    if (!result.error) {
+      await this.cacheManager.set(address, result, CACHE_TTL_MS);
+      this.trackTournamentKey(address);
     }
     return result;
   }
@@ -96,13 +123,13 @@ export class FactoryHttpDelivery {
    * (gti|<tid>|<flags>) and per-event keys (ged|<tid>|<eid>) that the
    * previous fixed-prefix list missed.
    */
-  invalidateTournamentCache(
+  async invalidateTournamentCache(
     tournamentIds: readonly string[],
     evictedEventKeys?: readonly string[],
     warmedEventKeys?: readonly string[],
     unnarrowablePrefixes?: readonly string[],
     noticeTopics?: readonly string[],
-  ): void {
+  ): Promise<void> {
     // Per-event `ged|<tid>|<eid>` payloads are the bulk of this cache — measured at 3.26 MB across a
     // Grand-Slam-shaped tournament's five events, four times the tournamentRecord they derive from
     // (Mentat/tools/slam-scale-bench). Sweeping them all on every write meant one score discarded the
@@ -135,18 +162,28 @@ export class FactoryHttpDelivery {
     const topics = noticeTopics ?? [];
     const rosterUnchanged = topics.length > 0 && topics.every((t) => ROSTER_SAFE_TOPICS.has(t));
 
+    const sweptTiers = PER_ENTITY_PREFIXES.filter((prefix) => !narrow || unnarrowable.has(prefix)).map((prefix) =>
+      prefix.slice(0, -1),
+    );
+    sweptTiers.push('aggregate');
+    if (!rosterUnchanged) sweptTiers.push('gtp');
+    const pending: Promise<unknown>[] = [];
+    const rotate = (scope: string) => pending.push(this.cacheManager.set(scope, randomUUID(), 2 * CACHE_TTL_MS));
+    for (const key of evicted) rotate(`http-entity|${key}`);
     for (const tid of tournamentIds) {
       if (!tid || typeof tid !== 'string') continue;
+      for (const tier of sweptTiers) rotate(`http-generation|${tid}|${tier}`);
       const keys = this.cacheKeysByTournament.get(tid);
       if (!keys) continue;
       const retained = new Set<string>();
-      for (const key of keys) {
+      for (const address of keys) {
+        const key = address.split('|@|')[0];
         if (warmed.has(key)) {
-          retained.add(key);
+          retained.add(address);
           continue;
         }
         if (rosterUnchanged && key.startsWith(ROSTER_KEY_PREFIX)) {
-          retained.add(key);
+          retained.add(address);
           continue;
         }
         // A per-ENTITY key (event, draw, structure) is spared only when the handlers already evicted
@@ -154,23 +191,39 @@ export class FactoryHttpDelivery {
         const prefix = PER_ENTITY_PREFIXES.find((p) => key.startsWith(p));
         const perEntity = !!prefix && !unnarrowable.has(prefix);
         if (narrow && perEntity && !evicted.has(key)) {
-          retained.add(key);
+          retained.add(address);
           continue;
         }
-        void this.cacheManager.del(key);
+        pending.push(this.cacheManager.del(address));
       }
       // Keep tracking the keys still live, so a later write can still find and evict them.
       if (retained.size) this.cacheKeysByTournament.set(tid, retained);
       else this.cacheKeysByTournament.delete(tid);
     }
+    // Delivery follows a committed write. Drain all cache work before the acknowledgement;
+    // a cache backend failure must not turn the saved command into an apparent failure.
+    const outcomes = await Promise.allSettled(pending);
+    const failure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failure) Logger.error(`Tournament cache invalidation failed: ${String(failure.reason)}`, 'FactoryHttpDelivery');
+  }
+
+  async saveTournamentRecords(...args: Parameters<FactoryService['saveTournamentRecords']>) {
+    const result = await this.factoryService.saveTournamentRecords(...args);
+    if (result?.success && !result.deduplicated) {
+      await this.invalidateTournamentCache(Object.keys(getTournamentRecords(args[0])));
+    }
+    return result;
   }
 
   async commit(payload) {
-    const result = await this.factoryService.executionQueue(payload, {
-      cacheManager: this.cacheManager,
-      // Lets a warmed key enter the side-table. The WS path has no side-table and passes nothing.
-      trackCacheKey: (key: string) => this.trackTournamentKey(key),
-    });
+    const result = await this.factoryService.executionQueue(
+      payload.warmCache ? { ...payload, warmCache: false } : payload,
+      {
+        cacheManager: this.cacheManager,
+        // Lets a warmed key enter the side-table. The WS path has no side-table and passes nothing.
+        trackCacheKey: (key: string) => this.trackTournamentKey(key),
+      },
+    );
     if (result?.success && !result.deduplicated) {
       const { publicNotices } = result;
       // The stamped payload, as the socket path broadcasts: it carries the verified userId, and the
@@ -184,13 +237,21 @@ export class FactoryHttpDelivery {
         },
       );
       this.broadcastService.broadcastPublicNotices(payload, publicNotices);
-      this.invalidateTournamentCache(
+      await this.invalidateTournamentCache(
         payload.tournamentIds ?? (payload.tournamentId ? [payload.tournamentId] : []),
         result?.evictedEventKeys,
         result?.warmedEventKeys,
         result?.unnarrowablePrefixes,
         result?.noticeTopics,
       );
+      if (payload.warmCache) {
+        result.warmedEventKeys = await this.factoryService.warmEventResponses(
+          result.evictedEventKeys ?? [],
+          this.cacheManager,
+          (key) => this.cacheAddress(key),
+          (address) => this.trackTournamentKey(address),
+        );
+      }
     }
     return result;
   }

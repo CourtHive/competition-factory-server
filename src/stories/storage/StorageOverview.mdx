@@ -72,21 +72,28 @@ PostgreSQL is the storage backend. The pluggable abstraction remains in place, s
 ## Storage Layouts (optional record sharding)
 
 The default layout stores the complete record in `tournaments.data`. Operators can select
-`sharded` for an individual tournament. Migration 062 then maintains a physical shell, ordered draw
-definitions and participants in the same transaction as each document write. The parent document
-remains the source for whole-record reads and authoritative saves.
+`sharded` for an individual tournament. Its record is then three kinds of row: a shell, one participants
+row and one row per draw (migrations 062 and 071), and since migration 068 those rows are the record: the
+tournament's `tournaments.data` is NULL, a whole-record read selects the rows separately and the server places
+them into the shell, and every write of the whole record goes into them in the writer's own statement.
+**Postgres never builds a combined record** (071); a spec fails on any source that would. A tournament sharded before 068 keeps its
+document as the record, with the rows as a copy written in the same transaction, until it is sharded
+again.
 
 <table>
   <thead>
     <tr><th style={{ textAlign: 'left' }}>Piece</th><th style={{ textAlign: 'left' }}>What it does</th></tr>
   </thead>
   <tbody>
-    <tr><td><code>tournament_document()</code>, <code>tournament_shell()</code> (061)</td><td>The one place SQL assembles a record. Every whole-record read selects through them. Identity today, inlined by the planner.</td></tr>
+    <tr><td><code>readTournamentRows</code> (<code>tournamentRows.ts</code>), <code>tournament_shell()</code> (061)</td><td>Whole-record reads. One statement selects the <code>tournaments</code> row and, when its shards are the record (NULL <code>data</code>, 068), its shell, participants row and draw rows as separate rows; the server places the participants into the shell and each draw into its event. <code>tournament_shell()</code> returns the shell alone for the light metadata reads.</td></tr>
     <tr><td><code>tournament_storage_layout</code> (061)</td><td>One row per tournament NOT in <code>document</code>. <code>ITournamentStorage.fetchStorageLayouts</code>.</td></tr>
-    <tr><td>Shard tables and functions (062)</td><td><code>tournament_shells</code>, <code>draw_definitions</code>, <code>tournament_participants</code>, <code>match_up_index</code>; <code>set_tournament_storage_layout(id, layout)</code> shards a tournament and refuses unless its reassembly equals its record; <code>tournament_shard_drift</code> lists any disagreement.</td></tr>
+    <tr><td>Shard tables and functions (062, 071)</td><td><code>tournament_shells</code>, <code>tournament_rosters</code> (one participants row per tournament), <code>draw_definitions</code>, <code>match_up_index</code>; <code>set_tournament_storage_layout(id, 'sharded')</code> shards a tournament and refuses unless every row equals its part of the record; returning one whose shards are its record takes the record from the server, <code>set_tournament_storage_layout(id, 'document', record)</code>, checked row by row; <code>tournament_shard_drift</code> lists any disagreement, comparing rows with their parts, never a rebuilt record.</td></tr>
     <tr><td><code>match_up_index</code> lookups</td><td><code>ITournamentStorage.fetchMatchUpDraws({ tournamentId, matchUpIds })</code>: the draw and event of each matchUp, for a <em>sharded</em> tournament only (the trigger rebuilds the index from every saved record). <code>executionQueue</code> asks it, inside the lock and before the fetch, for a <code>setMatchUpStatus</code> that names only its matchUp; a document tournament gets nothing back and is resolved from the fetched record, as before.</td></tr>
-    <tr><td><code>src/scripts/sharding/enable-record-sharding.sql</code></td><td>Operator step: installs the trigger that dual-writes sharded tournaments (lock timeout, retries). Without it, nothing is ever sharded. <code>disable-record-sharding.sql</code> undoes it.</td></tr>
-    <tr><td><code>CFS_PHYSICAL_FOOTPRINT_READS</code></td><td>Set to <code>true</code> at worker startup and supply a comma-separated <code>CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS</code> list. Qualified queries and singleton authorization reads can use synchronized shards for the listed tournaments. Defaults off.</td></tr>
+    <tr><td><code>src/scripts/sharding/enable-record-sharding.sql</code></td><td>Operator step (lock timeout, retries): installs the trigger that keeps a sharded tournament's rows written, lets <code>tournaments.data</code> be NULL, and installs the trigger that routes a whole-record write of a tournament whose shards are the record into them. Without it, nothing is ever sharded. <code>return-sharded-tournaments.mjs</code> returns every tournament whose shards are its record to <code>document</code>, one at a time, the server placing its rows into the record; <code>disable-record-sharding.sql</code> then returns the rest and removes both triggers, and refuses while any tournament's shards are still its record.</td></tr>
+    <tr><td><code>CFS_TEST_SHARD_EVERY_TOURNAMENT</code></td><td>Test environments only (refused, failing the boot, under <code>NODE_ENV=production</code>). At boot, after the migrations, CFS runs <code>enable-record-sharding.sql</code> and <code>shard-every-tournament.sql</code>: every tournament is sharded and every tournament created afterwards is sharded as it is inserted, so an existing suite or a whole-stack run exercises every read and write with the shards as the record. The test suite's global setup applies it too. <code>disable-record-sharding.sql</code> undoes it.</td></tr>
+    <tr><td><code>CFS_PHYSICAL_FOOTPRINT_READS</code></td><td>Set to <code>true</code> at worker startup and supply a comma-separated <code>CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS</code> list. Qualified queries and singleton authorization reads can use synchronized shards for the listed tournaments. <code>*</code> lists every tournament, outside production only (ignored, with an error logged, under <code>NODE_ENV=production</code>). Defaults off.</td></tr>
+    <tr><td><code>CFS_PARTIAL_SHARD_MUTATIONS</code></td><td>Set to <code>true</code> to let a mutation on a listed tournament whose shards are its record load only the draws its footprint names, with the participants row, and save only those rows back (<code>write_tournament_rows</code>, 071): fenced by <code>owner_epoch</code> like a whole-record save, refused unless the tournament row is still at the read's revision, and refused, writing nothing, if the mutated record no longer fits the rows it was read from. A mutation whose footprint needs the whole record, an unsupported footprint, an operator precondition, a shadow-sampled mutation and any read fallback load and save the whole record as before. Defaults off. In a test environment <code>CFS_TEST_PARTIAL_MUTATION_LOG</code> names a file that gets one line per partial save (<code>saved</code>, <code>refused</code> or <code>failed</code>, with what was sent), and one <code>missed</code> line per narrowing miss, so a whole-stack run can show partial mutations happened; ignored under <code>NODE_ENV=production</code>.</td></tr>
+    <tr><td><code>CFS_NARROWED_SHARD_WRITES</code></td><td>Which rows a partial save sends. <code>on</code>: only the rows the mutation's notices name: a draw the notices name, the participants row (whole) when a participant change names anyone, and the shell when any topic outside the draws fired. A write without a notice, or a topic it does not know, sends everything loaded. <code>shadow</code>: everything loaded, then the database's account of which rows changed is checked against the notices, and a row that changed without being named is logged as a miss. Anything else, the default: everything loaded. Run <code>shadow</code> clean before <code>on</code>.</td></tr>
     <tr><td><code>SHARD_SHADOW_SAMPLE_RATE</code></td><td>Fraction of eligible mutations sampled for comparison against the authoritative saved draws. Defaults to zero. When physical reads are enabled, a sampled durable command can read physical shards at the same parent revision. The authoritative command still uses its full record.</td></tr>
   </tbody>
 </table>
@@ -100,7 +107,7 @@ read path without probing for physical shards. Clear the flag and restart the af
 
 The reader derives the required parts from the installed factory. For `matchUpActions` and `positionActions`
 in factory 7.47.0 this includes the target event's draws and the participant roster. Score simulations
-that require draw participants currently load the complete ordered roster. A database statement reads the
+that require draw participants load the tournament's one participants row. A database statement reads the
 parts and parent revision together. The query handler binds the freshly assembled record and its actual
 footprint to the request. Unsupported inputs, missing parts and ambiguous draw bindings use the whole-record
 reader. The dedicated CMX operator endpoint still fetches the complete tournament with revision capture.
@@ -115,9 +122,9 @@ four workers configured for 8 MiB can retain up to 32 MiB of accounted entries i
 Allow additional process memory for request-local parsed objects, in-flight reads and the engine.
 
 The retained parts follow the PostgreSQL layout: one shell, one body per draw definition and one
-body per participant. Every request checks the current layout, footprint membership and revisions
-on the primary. It builds private request state from the confirmed parts. A change to one draw
-can therefore reuse the unchanged shell, sibling draws and participant rows.
+participants body per tournament. Every request checks the current layout, footprint membership and
+revisions on the primary, one revision per row. It builds private request state from the confirmed
+parts. A change to one draw can therefore reuse the unchanged shell, sibling draws and participants row.
 
 Migration 067 assigns revisions to existing parts and stamps new or changed rows, including
 writes made by another worker. If stamping is disabled for database maintenance, stop warm reads
@@ -125,7 +132,7 @@ on all workers first. After restoring the triggers, restamp or rebuild the affec
 the layout against the tournament document, and restart the workers before resuming warm reads.
 
 To verify a trial, read the `shardCache` field of the existing super-admin load-profile window on
-the same CFS worker. Compare `reused` and `transferred` for shell, draw and participant bodies on
+the same CFS worker. Compare `reused` and `transferred` for shell, draw and roster bodies on
 the first and subsequent requests. Stop the window after collecting the comparison. Setting the
 budget back to zero and restarting that worker removes retention while preserving physical reads.
 
@@ -145,9 +152,10 @@ The output contains aggregate counts, with no tournament IDs, draw IDs, actor de
 
 ### Sharding roadmap and rollout evidence
 
-CFS 4.21.0 can serve eligible reads from synchronized shards. Authoritative scoring still
-saves the whole tournament under its tournament lock. Direct shard writes and draw-level
-locking are later stages. [Design and implementation sequence](https://github.com/CourtHive/Mentat/blob/main/planning/CFS_RECORD_SHARDING_EXPLORATION.md#7-sequencing)
+CFS 4.21.0 can serve eligible reads from synchronized shards. Since migration 068 a sharded
+tournament's shards are its record. With <code>CFS_PARTIAL_SHARD_MUTATIONS</code> a mutation on such a
+tournament can load only the draws it needs and save only those rows, still under its tournament
+lock. With <code>CFS_NARROWED_SHARD_WRITES</code> it writes only the rows its notices name; draw-level locking is a later stage. [Design and implementation sequence](https://github.com/CourtHive/Mentat/blob/main/planning/CFS_RECORD_SHARDING_EXPLORATION.md#7-sequencing)
 
 Use the test-host measurements to compare an empty cache, a repeat read and the first read after a
 draw or roster change when choosing a per-worker budget. [Paired latency, transferred bytes and benchmark receipts](https://github.com/CourtHive/Mentat/blob/main/assessment/2026-11-23-cfs-keep-warm/qualification/cache/README.md)
@@ -155,6 +163,23 @@ draw or roster change when choosing a per-worker budget. [Paired latency, transf
 For a simulation trial, the Hecaton handoff gives the request shapes, tournament setup and
 per-part counters that distinguish a physical read, a cache hit and a whole-record fallback.
 [Hecaton rollout checks](https://github.com/CourtHive/Mentat/blob/main/scripts/simulation/hecaton/CFS_READER_HANDOFF.md)
+
+## Ownership grants (one writer per tournament)
+
+Every save carries a fencing token, `owner_epoch` (migration 042): the tournaments row refuses a save whose epoch is
+lower than its own, and the save reports `fenced`. Until ownership grants are on, every writer carries epoch 0, so the
+fence never fires.
+
+Set `CFS_OWNER_EPOCH_GRANTS=true` and a CFS process **claims** a tournament the first time it writes it: it raises the
+row's `owner_epoch` by one, on its own connection so the claim stands even if that save rolls back, and keeps the
+epoch for its later saves. Any other process's later save at a lower epoch is fenced; the fenced process forgets its
+grant and claims again on its next write, after re-reading the record. A tournament with no row yet is created at
+epoch 0 and claimed by its next write.
+
+The fence matters most for whole-record saves, which carry no revision check: without grants, a whole-record save
+from a stale read silently replaces another process's change. Turn grants on only for a whole deployment, and only
+with routing that sends each tournament to one process: the first claim fences every writer still at epoch 0, and two
+processes that both receive one tournament's writes take it from each other on every write.
 
 ## Key Files
 

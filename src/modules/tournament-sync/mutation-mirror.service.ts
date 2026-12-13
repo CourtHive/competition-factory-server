@@ -102,7 +102,10 @@ export class MutationMirrorService implements OnModuleInit, OnModuleDestroy {
     this.draining = true;
     try {
       const batch = await this.peek(MAX_BATCH);
-      if (batch.length === 0) return { sent: 0, failed: 0 };
+      if (batch.length === 0) {
+        this.currentBackoff = 0;
+        return { sent: 0, failed: 0 };
+      }
 
       let sent = 0;
       let failed = 0;
@@ -134,7 +137,14 @@ export class MutationMirrorService implements OnModuleInit, OnModuleDestroy {
 
   private scheduleNext(delayMs: number): void {
     this.timer = setTimeout(async () => {
-      await this.drainOnce();
+      try {
+        await this.drainOnce();
+      } catch (error) {
+        this.bumpBackoff();
+        this.logger.warn(
+          `Queue drain failed: ${error instanceof Error ? error.message : String(error)} — retry in ${this.currentBackoff}ms`,
+        );
+      }
       const next = this.currentBackoff > 0 ? this.currentBackoff : DRAIN_INTERVAL_MS;
       if (this.timer !== null) this.scheduleNext(next);
     }, delayMs);
@@ -152,8 +162,16 @@ export class MutationMirrorService implements OnModuleInit, OnModuleDestroy {
       methods: entry.methods,
     });
     const response = await fetch(url, { method: 'POST', headers, body });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const result = (await response.json()) as {
+      success?: boolean;
+      error?: string | { message?: string; code?: string };
+    } | null;
+    if (result?.success !== true || result.error) {
+      const reason = result?.error;
+      throw new Error(
+        typeof reason === 'string' ? reason : (reason?.message ?? reason?.code ?? 'Upstream did not confirm mutation'),
+      );
     }
   }
 

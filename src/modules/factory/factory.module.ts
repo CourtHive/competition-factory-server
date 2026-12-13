@@ -43,6 +43,7 @@ import { Module } from '@nestjs/common';
   ],
   exports: [
     FactoryService,
+    FactoryHttpDelivery,
     AssignmentsService,
     MutationAuthorizationService,
     GrantsService,

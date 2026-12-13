@@ -8,6 +8,21 @@
 <a href="https://courthive.github.io/competition-factory-server/"><img src="https://img.shields.io/badge/docs-Storybook-ff4785" alt="Documentation" /></a>
 </p>
 
+## For AI agents and integrators
+
+CourtHive is built on [`competition-factory`](https://github.com/CourtHive/competition-factory), the engine that
+holds the rules for draws, entries, seeding, scheduling, scoring and publishing. To build on CourtHive, or to have an
+agent do it, start from the factory's agent skills: task-shaped instructions whose code examples run in its CI.
+
+- **Index for agents:** [llms.txt](https://courthive.github.io/competition-factory/llms.txt), or the skills and the
+  core API reference in one file, [llms-full.txt](https://courthive.github.io/competition-factory/llms-full.txt)
+- **The skills:** [`skills/`](https://github.com/CourtHive/competition-factory/tree/master/skills), one `SKILL.md`
+  per task. They also ship in the npm package, at `node_modules/competition-factory/skills/`
+- **Documentation:** <https://courthive.github.io/competition-factory/>
+
+This server is the worked server in the factory's `execution-queue` skill: it receives batches of engine methods,
+runs them against the stored record and saves only when the whole batch succeeds.
+
 ## Description
 
 The **Competition Factory Server** is the backend of the CourtHive platform, built on

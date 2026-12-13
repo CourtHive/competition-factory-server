@@ -32,6 +32,10 @@ const stubGrants = () => ({ forCaller: vi.fn().mockResolvedValue([]) }) as any;
 
 const testUser = { providerId: 'test-provider', roles: ['superadmin'] };
 
+function logicalKey([address]: string[]): string {
+  return address.split('|@|')[0];
+}
+
 describe('FactoryController', () => {
   let app: TestingModule;
   let factoryController: FactoryController;
@@ -121,6 +125,7 @@ describe('FactoryController', () => {
 
     const mockCache = {
       get: vi.fn().mockResolvedValue(undefined),
+      mget: vi.fn(async (keys: string[]) => keys.map(() => undefined)),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -189,6 +194,7 @@ describe('FactoryController', () => {
 
     const mockCache = {
       get: vi.fn().mockResolvedValue(undefined),
+      mget: vi.fn(async (keys: string[]) => keys.map(() => undefined)),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -563,6 +569,7 @@ describe('FactoryController', () => {
       getDrawData: vi.fn().mockResolvedValue(mockResult),
       getStructureData: vi.fn().mockResolvedValue(mockResult),
       executionQueue: vi.fn().mockResolvedValue({ success: true, publicNotices: [] }),
+      warmEventResponses: vi.fn().mockResolvedValue(['ged|t1|e1']),
       score: vi.fn().mockResolvedValue({ success: true, publicNotices: [] }),
     } as unknown as FactoryService;
 
@@ -572,7 +579,10 @@ describe('FactoryController', () => {
     } as unknown as TournamentBroadcastService;
 
     const mockCache = {
-      get: vi.fn().mockResolvedValue(undefined),
+      get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      mget: vi.fn(async (keys: string[]) =>
+        keys.map((key) => (key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      ),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -610,7 +620,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue(eqd as any, mockReq);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]).sort();
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey).sort();
       expect(deletedKeys).toEqual(
         ['gac|t1', 'ged|t1|e1', 'gmr|t1', 'gti|t1', 'gti|t1|msps', 'gtm|t1', 'gtp|t1'].sort(),
       );
@@ -631,7 +641,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue(eqd as any, mockReq);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]).sort();
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey).sort();
       expect(deletedKeys).toEqual(['gti|t1|msps', 'gti|t1|mssdps', 'gti|t1|psvd']);
     });
 
@@ -645,7 +655,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue(eqd as any, mockReq);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey);
       // Every deleted key must be scoped to t1, not t2. This is the
       // wrong-key property test from the punch list — mutating t1 must
       // not bleed into t2's cache.
@@ -673,7 +683,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey);
       // e2's payload is untouched — this is the whole point of the change.
       expect(deletedKeys).not.toContain('ged|t1|e2');
       // e1 was reported evicted, so the controller may still delete it (idempotent).
@@ -698,7 +708,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey);
       expect(deletedKeys).toContain('ged|t1|e1');
       expect(deletedKeys).toContain('ged|t1|e2');
     });
@@ -725,7 +735,7 @@ describe('FactoryController', () => {
       });
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      expect(mockCache.del.mock.calls.map((c: any[]) => c[0])).toContain('ged|t1|e2');
+      expect(mockCache.del.mock.calls.map(logicalKey)).toContain('ged|t1|e2');
     });
 
     it('spares a WARMED key from the sweep, so the rebuilt payload survives', async () => {
@@ -743,7 +753,7 @@ describe('FactoryController', () => {
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [], warmCache: true } as any, mockReq);
 
       // Without this the sweep would delete exactly the payload the caller paid to rebuild.
-      expect(mockCache.del.mock.calls.map((c: any[]) => c[0])).not.toContain('ged|t1|e1');
+      expect(mockCache.del.mock.calls.map(logicalKey)).not.toContain('ged|t1|e1');
     });
 
     it('still evicts the event key when nothing was warmed', async () => {
@@ -759,7 +769,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      expect(mockCache.del.mock.calls.map((c: any[]) => c[0])).toContain('ged|t1|e1');
+      expect(mockCache.del.mock.calls.map(logicalKey)).toContain('ged|t1|e1');
     });
 
     it('passes a trackCacheKey callback so warmed keys enter the side-table', async () => {
@@ -775,7 +785,7 @@ describe('FactoryController', () => {
       await mockController.drawData({ tournamentId: 't1', drawId: 'd1', structuresProfile: 'STUBS' } as any);
       await mockController.structureData({ tournamentId: 't1', drawId: 'd1', structureId: 's1' } as any);
 
-      const setKeys = mockCache.set.mock.calls.map((c: any[]) => c[0]);
+      const setKeys = mockCache.set.mock.calls.map(logicalKey);
       expect(setKeys).toContain('gdd|t1|d1');
       // The thin and full draw responses are DIFFERENT documents — sharing a key would serve one
       // client the other's payload.
@@ -804,7 +814,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      const deleted = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deleted = mockCache.del.mock.calls.map(logicalKey);
       // untouched siblings survive
       expect(deleted).not.toContain('gsd|t1|s2');
       expect(deleted).not.toContain('gdd|t1|d2');
@@ -833,7 +843,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      const deleted = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deleted = mockCache.del.mock.calls.map(logicalKey);
       // the unattributable tier goes wholesale — coarse, but never stale
       expect(deleted).toContain('gsd|t1|s1');
       expect(deleted).toContain('gsd|t1|s2');
@@ -854,7 +864,7 @@ describe('FactoryController', () => {
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue({ tournamentIds: ['t1'], methods: [] } as any, mockReq);
 
-      const deleted = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deleted = mockCache.del.mock.calls.map(logicalKey);
       expect(deleted).toContain('gdd|t1|d1');
       expect(deleted).toContain('gsd|t1|s1');
     });
@@ -865,7 +875,7 @@ describe('FactoryController', () => {
       const sms = { tournamentId: 't1', matchUpId: 'm1', drawId: 'd1' };
       await mockController.scoreMatchUp(sms as any, {} as any);
 
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]).sort();
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey).sort();
       expect(deletedKeys).toEqual(
         ['gac|t1', 'ged|t1|e1', 'gmr|t1', 'gti|t1', 'gti|t1|msps', 'gtm|t1', 'gtp|t1'].sort(),
       );
@@ -916,7 +926,7 @@ describe('FactoryController', () => {
       const eqd = { tournamentIds: ['t1'], methods: [] };
       const mockReq = { provisioner: undefined, headers: {}, auditSource: undefined };
       await mockController.executionQueue(eqd as any, mockReq);
-      const deletedKeys = mockCache.del.mock.calls.map((c: any[]) => c[0]);
+      const deletedKeys = mockCache.del.mock.calls.map(logicalKey);
       expect(deletedKeys.length).toBeLessThanOrEqual(200);
     });
 
@@ -990,7 +1000,10 @@ describe('FactoryController eventdata — participantsVersion', () => {
   } as unknown as TournamentBroadcastService;
 
   const mockCache = {
-    get: vi.fn().mockResolvedValue(undefined),
+    get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
+    mget: vi.fn(async (keys: string[]) =>
+      keys.map((key) => (key.startsWith('http-') ? 'fixture-revision' : undefined)),
+    ),
     set: vi.fn(),
     del: vi.fn().mockResolvedValue(undefined),
   } as unknown as any;
@@ -998,7 +1011,7 @@ describe('FactoryController eventdata — participantsVersion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     (mockService.getEventData as Mock).mockResolvedValue(cachedPayload);
-    mockCache.get.mockResolvedValue(undefined);
+    mockCache.get.mockImplementation(async (key: string) => (key.startsWith('http-') ? 'fixture-revision' : undefined));
     mockController = new FactoryController(
       mockService,
       mockBroadcast,
@@ -1073,7 +1086,7 @@ describe('FactoryController eventdata — participantsVersion', () => {
     await mockController.eventData({ tournamentId: 't1', eventId: 'e1', participantsVersion: 'p1-2-abc123' } as any);
     await mockController.eventData({ tournamentId: 't1', eventId: 'e1', participantsVersion: 'other' } as any);
 
-    const keys = new Set(mockCache.set.mock.calls.map((call: any[]) => call[0]));
+    const keys = new Set(mockCache.set.mock.calls.map(logicalKey));
     expect([...keys]).toEqual(['ged|t1|e1']);
   });
 });

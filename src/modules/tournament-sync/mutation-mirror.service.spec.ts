@@ -106,7 +106,7 @@ describe('MutationMirrorService', () => {
 
   describe('drainOnce', () => {
     it('sends enqueued mutations to upstream', async () => {
-      global.fetch = vi.fn().mockResolvedValue({ ok: true });
+      global.fetch = vi.fn().mockResolvedValue(Response.json({ success: true }));
 
       await service.enqueue({
         tournamentIds: ['t1'],
@@ -130,6 +130,20 @@ describe('MutationMirrorService', () => {
           }),
         }),
       );
+    });
+
+    it.each([
+      [{ error: 'Tournament not found' }, 'Tournament not found'],
+      [{ success: true, error: { code: 'REFUSED' } }, 'REFUSED'],
+      [{}, 'Upstream did not confirm mutation'],
+    ])('retains the first unconfirmed mutation and holds later entries', async (body, reason) => {
+      global.fetch = vi.fn().mockResolvedValue(Response.json(body));
+      await service.enqueue({ tournamentIds: ['t1'], methods: [{ method: 'first' }] });
+      await service.enqueue({ tournamentIds: ['t1'], methods: [{ method: 'second' }] });
+      expect(await service.drainOnce()).toEqual({ sent: 0, failed: 1 });
+      expect(await service.depth()).toBe(2);
+      expect(queue[0].lastError).toBe(reason);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
     it('returns zero when queue is empty', async () => {
@@ -156,7 +170,7 @@ describe('MutationMirrorService', () => {
       const postBodies: any[] = [];
       global.fetch = vi.fn().mockImplementation(async (_url, opts) => {
         postBodies.push(JSON.parse(opts.body));
-        return { ok: true };
+        return Response.json({ success: true });
       });
 
       await service.enqueue({ tournamentIds: ['t1'], methods: [{ method: 'first' }] });
@@ -169,7 +183,10 @@ describe('MutationMirrorService', () => {
     });
 
     it('increments attempts on nack', async () => {
-      global.fetch = vi.fn().mockRejectedValueOnce(new Error('fail')).mockResolvedValueOnce({ ok: true });
+      global.fetch = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('fail'))
+        .mockResolvedValueOnce(Response.json({ success: true }));
 
       await service.enqueue({ tournamentIds: ['t1'], methods: [{ method: 'a' }] });
 

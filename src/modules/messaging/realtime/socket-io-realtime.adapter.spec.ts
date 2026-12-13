@@ -1,4 +1,9 @@
-import { initRoomJoins, recordRoomJoin, SocketIoRealtimeAdapter } from './socket-io-realtime.adapter';
+import {
+  initRoomJoins,
+  recordRoomJoin,
+  SocketIoRealtimeAdapter,
+  PRESENCE_READ_TIMEOUT_MS,
+} from './socket-io-realtime.adapter';
 import { personChannel, tournamentChannel } from './channels';
 import { Logger } from '@nestjs/common';
 
@@ -117,6 +122,36 @@ describe('SocketIoRealtimeAdapter', () => {
       adapter.bind('tmx', makeNamespace({ 'tournament:t1': [], 'tournament:t2': [], 'hiveid:person:p1': [] }) as any);
       const rooms = await adapter.rooms('tmx', 'tournament:');
       expect(rooms.sort((x, y) => x.localeCompare(y))).toEqual(['tournament:t1', 'tournament:t2']);
+    });
+
+    // Under the Redis adapter a cluster-wide fetchSockets waits on Redis; an outage must not hang presence.
+    it('falls back to this process, logged, when the cluster-wide read does not answer in time', async () => {
+      vi.useFakeTimers();
+      try {
+        const a = socket('sa', { email: 'a@x.com' });
+        const nsp: any = makeNamespace();
+        nsp.in = () => ({ fetchSockets: () => new Promise(() => undefined) });
+        nsp.local = { in: () => ({ fetchSockets: async () => [a] }) };
+        adapter.bind('tmx', nsp);
+
+        const pending = adapter.members(tournamentChannel('t1'));
+        await vi.advanceTimersByTimeAsync(PRESENCE_READ_TIMEOUT_MS);
+        expect((await pending).map((m) => m.connectionId)).toEqual(['sa']);
+        expect(warn.mock.calls.at(-1)?.[0]).toContain('presence for tournament:t1 on /tmx is this process only');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('falls back to this process, logged, when the cluster-wide read fails', async () => {
+      const a = socket('sa');
+      const nsp: any = makeNamespace();
+      nsp.in = () => ({ fetchSockets: async () => Promise.reject(new Error('timeout reached')) });
+      nsp.local = { in: () => ({ fetchSockets: async () => [a] }) };
+      adapter.bind('tmx', nsp);
+
+      expect((await adapter.members(tournamentChannel('t1'))).map((m) => m.connectionId)).toEqual(['sa']);
+      expect(warn.mock.calls.at(-1)?.[0]).toContain('timeout reached');
     });
 
     it('is empty, not an error, for an unbound namespace', async () => {

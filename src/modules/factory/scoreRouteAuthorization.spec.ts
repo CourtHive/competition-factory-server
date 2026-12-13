@@ -69,7 +69,12 @@ function build({ grants = [], grantReadError }: { grants?: any[]; grantReadError
     canReadUnpublishedTournament: vi.fn(async () => true),
   };
   const broadcast: any = { broadcastMutation: vi.fn(), broadcastPublicNotices: vi.fn() };
-  const cache: any = { get: vi.fn(), set: vi.fn(), del: vi.fn() };
+  const cache: any = {
+    get: vi.fn(),
+    mget: vi.fn(async (keys: string[]) => keys.map(() => undefined)),
+    set: vi.fn(),
+    del: vi.fn(),
+  };
   const controller = new FactoryController(service, broadcast, gate, {} as any, cache);
   return { controller, service, cache };
 }

@@ -3,10 +3,10 @@ import type { Pool } from 'pg';
 interface PartCounts {
   shell: number;
   draw: number;
-  participant: number;
+  roster: number;
 }
 
-const emptyCounts = (): PartCounts => ({ shell: 0, draw: 0, participant: 0 });
+const emptyCounts = (): PartCounts => ({ shell: 0, draw: 0, roster: 0 });
 
 type ObserveRead = (reused: PartCounts, transferred: PartCounts) => void;
 const windows = new WeakMap<Pool, ObserveRead>();
@@ -21,7 +21,7 @@ export function measureShardCache(pool: Pool) {
   const observe: ObserveRead = (reused, transferred) => {
     if (windows.get(pool) !== observe) return;
     counts.reads++;
-    for (const part of ['shell', 'draw', 'participant'] as const) {
+    for (const part of ['shell', 'draw', 'roster'] as const) {
       counts.reused[part] += reused[part];
       counts.transferred[part] += transferred[part];
     }

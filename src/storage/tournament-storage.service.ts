@@ -1,8 +1,10 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { commandClient, commandTransaction, runCommittedEffects } from './postgres/commandTransaction';
+import { PG_POOL } from './postgres/postgres.config';
+import type { Pool } from 'pg';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 
 import { PARTICIPATION_STORAGE, type IParticipationStorage } from './interfaces/participation-storage.interface';
 import { CREATED_BY_USER_ID, canDeleteTournament } from 'src/modules/factory/helpers/checkTournamentAccess';
-import { TOURNAMENT_STORAGE, type ITournamentStorage } from './interfaces/tournament-storage.interface';
 import { PROVIDER_STORAGE, type IProviderStorage } from './interfaces/provider-storage.interface';
 import { CALENDAR_STORAGE, type ICalendarStorage } from './interfaces/calendar-storage.interface';
 import type { UserContext } from 'src/modules/account/auth/decorators/user-context.decorator';
@@ -10,6 +12,14 @@ import {
   PROJECTION_OUTBOX_STORAGE,
   type IProjectionOutboxStorage,
 } from './interfaces/projection-outbox-storage.interface';
+import {
+  TOURNAMENT_STORAGE,
+  type FootprintNarrowing,
+  type FootprintRowScope,
+  type FootprintSaveBasis,
+  type FootprintSaveResult,
+  type ITournamentStorage,
+} from './interfaces/tournament-storage.interface';
 
 import { toRow } from 'src/storage/postgres/calendarTournamentRow';
 import { getCalendarEntry } from 'src/helpers/getCalendarEntry';
@@ -37,9 +47,15 @@ export class TournamentStorageService {
     @Inject(CALENDAR_STORAGE) private readonly calendarStorage: ICalendarStorage,
     @Inject(PROJECTION_OUTBOX_STORAGE) private readonly projectionOutbox: IProjectionOutboxStorage,
     @Inject(PARTICIPATION_STORAGE) private readonly participationStorage: IParticipationStorage,
+    @Optional() @Inject(PG_POOL) private readonly pool?: Pool,
   ) {}
 
   // --- Read-through (no side-effects) ---
+
+  /** Take ownership before a read for a write (ITournamentStorage.claimTournaments); a no-op without grants. */
+  async claimTournaments(tournamentIds: string[]): Promise<void> {
+    await this.tournamentStorage.claimTournaments?.(tournamentIds);
+  }
 
   readerForTournament(tournamentId: string) {
     return this.tournamentStorage.readerForTournament?.(tournamentId);
@@ -91,6 +107,46 @@ export class TournamentStorageService {
     ownerEpoch?: number;
     userId?: string;
   }) {
+    return this.saveWithIndexes(tournamentRecord, userId, () =>
+      this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch }),
+    );
+  }
+
+  /**
+   * Save a tournament that a mutation loaded only part of (`readerForTournament` with `authoritative`): its shell, the
+   * draws it loaded and its roster, with the same side effects as a whole-record save. Each of them reads only what such
+   * a record holds whole — the shell (stamp, calendar row) and the roster (participation index) — never a draw.
+   */
+  async saveTournamentFootprint({
+    tournamentRecord,
+    basis,
+    ownerEpoch,
+    userId,
+    scope,
+    narrowing,
+  }: {
+    tournamentRecord: any;
+    basis: FootprintSaveBasis;
+    ownerEpoch?: number;
+    userId?: string;
+    scope?: FootprintRowScope;
+    narrowing?: FootprintNarrowing;
+  }): Promise<FootprintSaveResult> {
+    if (!this.tournamentStorage.saveTournamentFootprint) return { error: 'Partial saves are not supported' };
+    // The participation index is rebuilt from the roster: a record without its whole roster must never reach it.
+    if (!basis.loadedFootprint.shards.includes('participants'))
+      return { error: 'Partial save refused: roster not loaded', refused: 'roster not loaded' };
+    return this.saveWithIndexes(tournamentRecord, userId, () =>
+      this.tournamentStorage.saveTournamentFootprint!({ tournamentRecord, basis, ownerEpoch, scope, narrowing }),
+    );
+  }
+
+  /** The record's guarded write owns the row lock until its derived rows are written. */
+  private async saveWithIndexes<T extends { success?: boolean }>(
+    tournamentRecord: any,
+    userId: string | undefined,
+    write: () => Promise<T>,
+  ) {
     const key = tournamentRecord?.tournamentId;
     if (!key) return { error: 'Invalid tournamentRecord' };
 
@@ -102,16 +158,41 @@ export class TournamentStorageService {
       this.stampCreatedBy(tournamentRecord, userId);
     }
 
-    // Ownership and calendar listing are separate decisions. An unlisted record touches the
-    // calendar not at all — no read, no rewrite, no `listCalendars()` detach sweep — which is what
-    // makes storing tens of thousands of fixtures under one provider affordable.
-    if (providerId && isCalendarListed(tournamentRecord)) {
-      await this.addToOrUpdateCalendar({ providerId, tournamentRecord });
+    const apply = async () => {
+      const result = await write();
+      if (result.success) {
+        if (providerId && isCalendarListed(tournamentRecord)) {
+          await this.addToOrUpdateCalendar({ providerId, tournamentRecord });
+        }
+        await this.updateParticipationIndex(tournamentRecord);
+      }
+      return result;
+    };
+
+    // Durable commands already own this transaction. A standalone save needs the same
+    // connection for its guarded write and its indexes so another owner cannot interleave.
+    if (!this.pool || commandClient(this.pool)) return apply();
+    const client = await this.pool.connect();
+    const afterCommit: Array<() => Promise<void>> = [];
+    let result: T;
+    let discard = false;
+    try {
+      await client.query('BEGIN');
+      result = await commandTransaction.run({ pool: this.pool, client, afterCommit }, apply);
+      await client.query(result.success ? 'COMMIT' : 'ROLLBACK');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        discard = true;
+        this.logger.error(`Tournament save rollback failed: ${String(rollbackError)}`);
+      }
+      throw error;
+    } finally {
+      client.release(discard);
     }
-
-    await this.updateParticipationIndex(tournamentRecord);
-
-    return this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch });
+    if (result.success) await runCommittedEffects(afterCommit);
+    return result;
   }
 
   /**

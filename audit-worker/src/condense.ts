@@ -1,8 +1,8 @@
-import { condenseSchedulingChurn } from './condensers/schedulingChurn.js';
+import { condenseSchedulingChurn, SCHEDULING_REPORT_VERSION } from './condensers/schedulingChurn.js';
 import { condensePositionChanges } from './condensers/positionChanges.js';
 import { condenseDrawRevisions } from './condensers/drawRevisions.js';
 import { condenseMutationLog } from './condensers/mutationLog.js';
-import { getAuditRows, upsertSummary } from './db.js';
+import { getAuditRows, getSummary, upsertSummary } from './db.js';
 
 import type pg from 'pg';
 
@@ -58,4 +58,13 @@ export async function condenseOne(pool: pg.Pool, tournamentId: string, reportTyp
   });
 
   return result;
+}
+
+/** Existing scheduling summaries may contain actions from rejected batches. Rebuild those on first read. */
+export async function getCurrentSummary(pool: pg.Pool, tournamentId: string, reportType: string) {
+  const stored = await getSummary(pool, tournamentId, reportType);
+  if (!stored || reportType !== 'audit.schedulingChurn' || stored.data?.reportVersion >= SCHEDULING_REPORT_VERSION)
+    return stored;
+  await condenseOne(pool, tournamentId, reportType);
+  return getSummary(pool, tournamentId, reportType);
 }

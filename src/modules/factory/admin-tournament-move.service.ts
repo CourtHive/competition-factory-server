@@ -5,6 +5,7 @@ import type { UserContext } from '../account/auth/decorators/user-context.decora
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
 import { runDurableCommand } from 'src/storage/postgres/commandReceipts';
+import { FactoryHttpDelivery } from './factory-http-delivery.service';
 import { withTournamentLock } from 'src/services/tournamentMutex';
 import { isCalendarListed } from 'src/helpers/calendarListing';
 import { AuditService } from '../audit/audit.service';
@@ -125,6 +126,7 @@ export class AdminTournamentMoveService {
     @Inject(TOURNAMENT_PROVISIONER_STORAGE) private readonly tournamentProvisioners: ITournamentProvisionerStorage,
     @Inject(ASSIGNMENT_STORAGE) private readonly assignments: IAssignmentStorage,
     @Inject(GRANT_STORAGE) private readonly grants: IGrantStorage,
+    private readonly httpDelivery: FactoryHttpDelivery,
   ) {}
 
   async moveProvider(request: MoveProviderRequest, userContext: UserContext) {
@@ -147,9 +149,11 @@ export class AdminTournamentMoveService {
     };
     const receipts = this.mutationServices.build().commandReceipts;
 
-    return withTournamentLock([request.tournamentId], () =>
-      runDurableCommand(durable, receipts, () => this.applyMove({ ...request, reason }, userContext)),
-    );
+    return withTournamentLock([request.tournamentId], async () => {
+      // Claim before the move reads the record (executionQueue does the same; see claimTournaments).
+      await this.tournamentStorageService.claimTournaments([request.tournamentId]);
+      return runDurableCommand(durable, receipts, () => this.applyMove({ ...request, reason }, userContext));
+    });
   }
 
   /** Read-only: everything the move would change and what blocks it. The move re-plans inside its lock. */
@@ -306,6 +310,8 @@ export class AdminTournamentMoveService {
     await afterCommandCommit(async () =>
       this.broadcastService.broadcastTournamentReplaced(tournamentId, { reason: MOVE_REASON, serverUpdatedAt }),
     );
+    // A wholesale replace, like /factory/save: cached reads of the tournament still name the old provider.
+    await afterCommandCommit(() => this.httpDelivery.invalidateTournamentCache([tournamentId]));
 
     return { success: true, tournamentId, plan, deltas, serverUpdatedAt };
   }

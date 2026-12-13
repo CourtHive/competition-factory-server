@@ -1,3 +1,4 @@
+import { jsonbRoundTrip } from '../../../../tests/helpers/jsonbRoundTrip';
 import { defined } from '../../../../tests/helpers/defined';
 import { mocksEngine, tournamentEngineAsync, factoryConstants } from 'competition-factory';
 import { executionQueue } from './executionQueue';
@@ -136,4 +137,90 @@ it("requests the tournament's public participant documents when a participant ch
 
   expect(result.success).toBe(true);
   expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+});
+
+describe('PROJECTION_DELTA_MODE=deferred', () => {
+  const original = process.env.PROJECTION_DELTA_MODE;
+  beforeEach(() => {
+    process.env.PROJECTION_DELTA_MODE = 'deferred';
+  });
+  afterEach(() => {
+    if (original === undefined) delete process.env.PROJECTION_DELTA_MODE;
+    else process.env.PROJECTION_DELTA_MODE = original;
+  });
+  const deferredOutbox = () => ({
+    isEnabled: true,
+    enqueue: vi.fn(async () => undefined),
+    requestDeltas: vi.fn(async () => undefined),
+    requestSnapshots: vi.fn(async () => undefined),
+    requestParticipantDocuments: vi.fn(async () => undefined),
+  });
+
+  it('records the intents and builds no delta inside the lock', async () => {
+    const withoutDraw = () => {
+      const record = structuredClone(template);
+      defined(record.events)[0].drawDefinitions = [];
+      return { [tournamentId]: record };
+    };
+    const drawDefinition = structuredClone(defined(defined(template.events)[0].drawDefinitions)[0]);
+    const eventId = defined(template.events)[0].eventId;
+    const projectionOutbox = deferredOutbox();
+    const flatten = vi.spyOn(tournamentEngineAsync, 'allDrawMatchUps');
+
+    const result: any = await run(
+      {
+        tournamentIds: [tournamentId],
+        methods: [{ method: 'addDrawDefinition', params: { drawDefinition, eventId } }],
+      },
+      storage(withoutDraw),
+      { projectionOutbox },
+    );
+
+    expect(result.success).toBe(true);
+    expect(projectionOutbox.enqueue).not.toHaveBeenCalled();
+    expect(flatten).not.toHaveBeenCalled();
+    expect(projectionOutbox.requestDeltas).toHaveBeenCalledTimes(1);
+    const [entries] = (projectionOutbox.requestDeltas.mock.calls[0] as any) ?? [];
+    expect(entries).toHaveLength(1);
+    expect(entries[0].tournamentId).toBe(tournamentId);
+    expect(entries[0].intents.some((intent: any) => intent.kind === 'flattenDraw')).toBe(true);
+    // the intents travel through JSONB
+    expect(jsonbRoundTrip(entries[0].intents)).toEqual(entries[0].intents);
+  });
+
+  it('still requests public participant documents when a participant changes', async () => {
+    const projectionOutbox = deferredOutbox();
+    const participant = {
+      participantId: 'deferred-new-participant',
+      participantType: 'INDIVIDUAL',
+      participantRole: 'COMPETITOR',
+      person: { standardFamilyName: 'New', standardGivenName: 'Player' },
+    };
+    const result: any = await run(
+      {
+        tournamentIds: [tournamentId],
+        methods: [{ method: 'addParticipants', params: { participants: [participant] } }],
+      },
+      storage(),
+      { projectionOutbox },
+    );
+    expect(result.success).toBe(true);
+    expect(projectionOutbox.requestDeltas).toHaveBeenCalledTimes(1);
+    expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+  });
+
+  it('requests a snapshot repair when the intents cannot be recorded', async () => {
+    const projectionOutbox = deferredOutbox();
+    projectionOutbox.requestDeltas.mockRejectedValueOnce(new Error('outbox down'));
+    const result: any = await run(
+      {
+        tournamentIds: [tournamentId],
+        methods: [{ method: 'setTournamentName', params: { tournamentName: 'Deferred' } }],
+      },
+      storage(),
+      { projectionOutbox },
+    );
+    expect(result.success).toBe(true);
+    expect(projectionOutbox.requestSnapshots).toHaveBeenCalledWith([tournamentId], 'delta_request_failed');
+  });
 });

@@ -44,7 +44,10 @@ export class SenderService implements OnModuleInit, OnModuleDestroy {
     this.draining = true;
     try {
       const batch = await this.queue.peek(this.config.maxBatchSize);
-      if (batch.length === 0) return { sent: 0, failed: 0 };
+      if (batch.length === 0) {
+        this.currentBackoff = 0;
+        return { sent: 0, failed: 0 };
+      }
 
       try {
         await this.postBatch(batch);
@@ -67,7 +70,14 @@ export class SenderService implements OnModuleInit, OnModuleDestroy {
 
   private scheduleNext(delayMs: number): void {
     this.timer = setTimeout(async () => {
-      await this.drainOnce();
+      try {
+        await this.drainOnce();
+      } catch (error) {
+        this.bumpBackoff();
+        this.logger.warn(
+          `Queue drain failed: ${error instanceof Error ? error.message : String(error)} — retry in ${this.currentBackoff}ms`,
+        );
+      }
       const next = this.currentBackoff > 0 ? this.currentBackoff : this.config.drainIntervalMs;
       if (this.timer !== null) this.scheduleNext(next);
     }, delayMs);

@@ -225,7 +225,7 @@ jobs:
           REDIS_PORT: '6379'
           PROJECTION_DB_TESTS: 'true'
           PROJECTION_OUTBOX_ENABLED: 'true'
-        run: pnpm exec vitest run src/storage/postgres/projectionOutboxFence.e2e.spec.ts src/tests/projection-verify.e2e.spec.ts
+        run: pnpm exec vitest run src/storage/postgres/projectionOutboxFence.e2e.spec.ts src/storage/postgres/projectionDeltaRequests.e2e.spec.ts src/tests/projection-verify.e2e.spec.ts
 
       - name: Build
         working-directory: competition-factory-server

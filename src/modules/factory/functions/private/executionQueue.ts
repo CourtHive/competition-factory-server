@@ -10,9 +10,16 @@ import {
   sampleShardShadow,
   scheduleShardShadow,
 } from '../../helpers/executionQueueShadow';
+import {
+  fetchPartialForMutation,
+  narrowedShardWrites,
+  partialShardMutationsEnabled,
+  recordPartialSaveEvidence,
+} from '../../helpers/executionQueuePartial';
 import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
+import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
 import { buildProjectionDeltas } from '../../projection/buildProjectionDeltas';
 import { tournamentEngineAsync, factoryConstants } from 'competition-factory';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
@@ -27,12 +34,16 @@ import { withTournamentLock } from 'src/services/tournamentMutex';
 import { createDeltaBuffer } from '../../projection/deltaBuffer';
 import { drawIntegrityMode } from '../../helpers/drawIntegrity';
 import { warmEventDataCache } from './warmEventDataCache';
+import { newWriteScope } from '../../helpers/writeScope';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
+import type { ProjectionIntent } from '../../projection/projectionTypes';
+import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
+import type { WriteScope } from '../../helpers/writeScope';
 
 export async function executionQueue(
   payload: any,
@@ -121,6 +132,8 @@ export async function executionQueue(
       touchedDrawIds,
       deletedDrawIds,
       addedDrawIds,
+      // What the notices say changed, for a partial save that writes back only those rows (helpers/writeScope.ts).
+      writeScope: partialShardMutationsEnabled() ? newWriteScope() : undefined,
       services: {
         ...services,
         cacheManager: deferredClearCache,
@@ -134,8 +147,12 @@ export async function executionQueue(
 
     const mutationResult = await runWithRequestContext(requestContext, async () =>
       asyncGlobalState.runWithInstanceState(async () =>
-        withTournamentLock(tournamentIds, () =>
-          runDurableCommand(payload, services?.commandReceipts, async () => {
+        withTournamentLock(tournamentIds, async () => {
+          // OWNERSHIP (CFS_OWNER_EPOCH_GRANTS): claim before the read, inside the lock and outside the command's
+          // transaction. Claimed at save time instead, a write another process committed between this read and the
+          // claim would be in neither the read nor fenced, and this save would replace it.
+          await storage?.claimTournaments?.(tournamentIds);
+          return runDurableCommand(payload, services?.commandReceipts, async () => {
             // LOAD PROFILE (Stage 0 of tournament-affinity sharding): the clock
             // starts after the lock is acquired, so what is measured is the work
             // itself — fetch, mutate, save — and not time spent queueing behind
@@ -154,11 +171,15 @@ export async function executionQueue(
             const sampled = sampleShardShadow(tournamentIds, methods);
             const shadowTransaction = sampled ? physicalShadowTransaction(storage, tournamentIds[0]) : undefined;
             const assertion = payload[operatorScorePrecondition];
-            const result: any = await storage.fetchTournamentRecords(
-              assertion || shadowTransaction ? { tournamentIds, captureRevision: true } : { tournamentIds },
-            );
+            const { result, partial } = await fetchForMutation({
+              methods,
+              tournamentIds,
+              storage,
+              wholeRecord: !!assertion || sampled,
+              captureRevision: !!(assertion || shadowTransaction),
+            });
             if (result.error) return result;
-            if (footprintLocality)
+            if (footprintLocality && !partial)
               observeQueueRead(footprintLocality, tournamentIds, methods, result.tournamentRecords);
 
             await assertion?.(result.tournamentRecords);
@@ -166,7 +187,7 @@ export async function executionQueue(
 
             // After getMutationEngine(): constructing the engine resets this request's instance state.
             const mutationEngine = getMutationEngine();
-            const loaded = loadFetchedRecords(result.tournamentRecords);
+            const loaded = loadForMutation(mutationEngine, result.tournamentRecords, partial);
             if (loaded.error) return loaded;
             // Before the queue runs: it mutates the fetched records in place, and the shadow needs them as fetched.
             if (sampled)
@@ -198,13 +219,12 @@ export async function executionQueue(
             const mutatedTournamentRecords: any = asyncGlobalState.getTournamentRecords();
 
             if (innerResult.success) {
-              const updateResult: any = await storage.saveTournamentRecords({
-                tournamentRecords: mutatedTournamentRecords,
-                // This path raised factory notices, so the delta buffer below
-                // already holds the incremental projection — the facade must not
-                // re-project the whole tournament on every mutation.
-                projectionMode: 'deltas',
-              });
+              const updateResult: any = await saveMutated(
+                storage,
+                partial,
+                mutatedTournamentRecords,
+                requestContext.writeScope,
+              );
               if (!updateResult.success) {
                 // A fenced save is NOT a retryable persistence failure — it means
                 // this process was deposed as owner of the tournament and the
@@ -226,7 +246,10 @@ export async function executionQueue(
                   });
                   return { error: updateResult.error, fenced: true, tournamentIds };
                 }
-                return { error: 'Could not persist tournament record(s)', retryable: true };
+                // a partial save the mutated record no longer fits wrote nothing, and would be refused again
+                return updateResult.refused
+                  ? { error: updateResult.error }
+                  : { error: 'Could not persist tournament record(s)', retryable: true };
               }
 
               recordLoadProfile({
@@ -269,49 +292,15 @@ export async function executionQueue(
             // it is no longer left to a manual rebuild: a failed span records a snapshot request
             // in the same transaction, which Projection-Producer serves from the stored record
             // (RECOVERY-004, Mentat/planning/RECOVERY_004_MISSED_ENQUEUE_REPAIR.md).
-            if (deltaBuffer && projectionOutbox && innerResult.success) {
-              try {
-                const deltas = await buildProjectionDeltas({
-                  intents: deltaBuffer.intents,
-                  tournamentRecords: mutatedTournamentRecords,
-                  // Bounded per-draw flatten against the mutation's FINAL saved state.
-                  // Uses tournamentEngineAsync (per-request async_hooks isolation — the
-                  // same engine resolveMatchUpReferences uses) because the mutation
-                  // engine instance does not expose query methods. It shares this
-                  // request's instance state, which already holds the saved records, so
-                  // the query reads them in place instead of copying the whole record
-                  // once per draw. Runs post-save, and the query writes nothing.
-                  flattenDraw: async (tournamentId: string, drawId: string) => {
-                    if (!mutatedTournamentRecords?.[tournamentId]) return [];
-                    if (asyncGlobalState.getTournamentRecords() !== mutatedTournamentRecords) {
-                      asyncGlobalState.setTournamentRecords(mutatedTournamentRecords);
-                    }
-                    const res: any = await tournamentEngineAsync.allDrawMatchUps({
-                      tournamentId,
-                      drawId,
-                      inContext: true,
-                    });
-                    return res?.matchUps ?? [];
-                  },
-                });
-                await projectionOutbox.enqueue(deltas);
-              } catch (err: any) {
-                Logger.error(`Projection outbox flush failed: ${err?.message}`, 'executionQueue');
-                await requestRepair(projectionOutbox, tournamentIds, 'enqueue_failed');
-              }
-
-              // PUBLIC PARTICIPANT DOCUMENTS (W3): one row per stale tournament, inside the lock and the command's
-              // transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
-              // participant or policy change requests one, so scoring adds nothing here. Fail-soft, as above.
-              try {
-                const stale = documentRequestTournamentIds({ intents: deltaBuffer.intents, methods, tournamentIds });
-                if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
-              } catch (err: any) {
-                Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
-                // a snapshot span rebuilds every read-model row of the tournament, documents' sources included
-                await requestRepair(projectionOutbox, tournamentIds, 'document_request_failed');
-              }
-            }
+            if (deltaBuffer && projectionOutbox && innerResult.success)
+              await flushProjection({
+                intents: deltaBuffer.intents,
+                projectionOutbox,
+                mutatedTournamentRecords,
+                partial: !!partial,
+                tournamentIds,
+                methods,
+              });
 
             await afterCommandCommit(async () => {
               // Now that save is complete, flush deferred cache deletions
@@ -348,8 +337,8 @@ export async function executionQueue(
                   }
                 : innerResult;
             return serverUpdatedAt ? { ...canonicalResult, serverUpdatedAt, previousServerUpdatedAt } : canonicalResult;
-          }),
-        ),
+          });
+        }),
       ),
     );
 
@@ -408,6 +397,76 @@ export async function executionQueue(
     }
     return { error: message, tournamentIds };
   }
+}
+
+/**
+ * The locked fetch. PARTIAL SHARD MUTATIONS (off by default; executionQueuePartial.ts): only the part of a sharded
+ * tournament the footprint names, saved back as that part by `saveMutated`. Never when the whole record is needed: an
+ * operator precondition asserts on it, and a shadow-sampled mutation compares against it.
+ */
+async function fetchForMutation({
+  methods,
+  tournamentIds,
+  storage,
+  wholeRecord,
+  captureRevision,
+}: {
+  methods: any[];
+  tournamentIds: string[];
+  storage: TournamentStorageService;
+  wholeRecord: boolean;
+  captureRevision: boolean;
+}): Promise<{ result: any; partial?: PartialFetch }> {
+  const partial = wholeRecord ? undefined : await fetchPartialForMutation({ methods, tournamentIds, storage });
+  if (partial) return { result: partial, partial };
+  const result = await storage.fetchTournamentRecords(
+    captureRevision ? { tournamentIds, captureRevision: true } : { tournamentIds },
+  );
+  return { result };
+}
+
+/**
+ * Hand the fetched records to the engine. A partial record also says what it holds, so a method that needs more is
+ * refused instead of reading what is missing; the mark is held beside this record object and goes with it.
+ */
+function loadForMutation(engine: any, tournamentRecords: Record<string, any>, partial?: PartialFetch): any {
+  const loaded = loadFetchedRecords(tournamentRecords);
+  if (loaded.error || !partial) return loaded;
+  const marked = engine.loadedFootprint(partial.basis.loadedFootprint, partial.tournamentId);
+  return marked?.success ? loaded : { error: marked?.error ?? 'Could not mark the partial record' };
+}
+
+/**
+ * Save the mutated records: whole, or only what a partial fetch loaded, in the shape `saveTournamentRecords` reports.
+ * A refused partial save (the record no longer fits the rows it was read from) wrote nothing and says so (`refused`).
+ */
+async function saveMutated(
+  storage: TournamentStorageService,
+  partial: PartialFetch | undefined,
+  records: Record<string, any>,
+  scope?: WriteScope,
+): Promise<any> {
+  if (!partial)
+    return storage.saveTournamentRecords({
+      tournamentRecords: records,
+      // This path raised factory notices, so the delta buffer below already holds the incremental projection — the
+      // facade must not re-project the whole tournament on every mutation.
+      projectionMode: 'deltas',
+    });
+  const { tournamentId, basis } = partial;
+  const saved = await storage.saveTournamentFootprint({
+    tournamentRecord: records?.[tournamentId],
+    basis,
+    scope,
+    narrowing: narrowedShardWrites(),
+  });
+  recordPartialSaveEvidence(tournamentId, saved);
+  if (!saved.success) return saved;
+  return {
+    success: true,
+    bytes: { [tournamentId]: saved.bytes ?? 0 },
+    serverUpdatedAt: saved.serverUpdatedAt ? { [tournamentId]: saved.serverUpdatedAt } : {},
+  };
 }
 
 /**
@@ -563,6 +622,100 @@ async function resolveMatchUpReferences(
       params.drawId = found.matchUp.drawId;
       if (found.matchUp.eventId) params.eventId = found.matchUp.eventId;
     }
+  }
+}
+
+/**
+ * The read-model side of a successful mutation, inside its tournament lock and transaction: the projection deltas
+ * (built here in inline mode; recorded as intents for Projection-Producer in deferred mode) and the participant document
+ * requests. Fail-soft: a failure requests a snapshot repair instead of failing the mutation.
+ */
+async function flushProjection(args: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  mutatedTournamentRecords: Record<string, any>;
+  partial: boolean;
+  tournamentIds: string[];
+  methods: any[];
+}): Promise<void> {
+  if (deltaMode() === 'deferred') await requestDeferredDeltas(args);
+  else await enqueueInlineDeltas(args);
+
+  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, inside the lock and the
+  // command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
+  // participant or policy change requests one, so scoring adds nothing here. Fail-soft.
+  const { intents, projectionOutbox, tournamentIds, methods } = args;
+  try {
+    const stale = documentRequestTournamentIds({ intents, methods, tournamentIds });
+    if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
+  } catch (err: any) {
+    Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
+    // a snapshot span rebuilds every read-model row of the tournament, documents' sources included
+    await requestRepair(projectionOutbox, tournamentIds, 'document_request_failed');
+  }
+}
+
+/**
+ * DEFERRED (PROJECTION_DELTA_MODE=deferred, migration 073): no delta is built inside the lock. The intents the notices
+ * raised are recorded in the command's transaction, so they commit or roll back with the record exactly as inline
+ * deltas do, and Projection-Producer builds the rows from the stored record off the lock (deltaProducer.ts). A failed
+ * request falls back to a snapshot repair.
+ */
+async function requestDeferredDeltas({
+  intents,
+  projectionOutbox,
+  tournamentIds,
+}: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  tournamentIds: string[];
+}): Promise<void> {
+  try {
+    await projectionOutbox.requestDeltas(intentsByTournament(intents));
+  } catch (err: any) {
+    Logger.error(`Projection delta request failed: ${err?.message}`, 'executionQueue');
+    await requestRepair(projectionOutbox, tournamentIds, 'delta_request_failed');
+  }
+}
+
+/** INLINE (the default): build the deltas from the mutation's final state and enqueue them, inside the lock. */
+async function enqueueInlineDeltas({
+  intents,
+  projectionOutbox,
+  mutatedTournamentRecords,
+  partial,
+  tournamentIds,
+}: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  mutatedTournamentRecords: Record<string, any>;
+  partial: boolean;
+  tournamentIds: string[];
+}): Promise<void> {
+  try {
+    const deltas = await buildProjectionDeltas({
+      intents,
+      tournamentRecords: mutatedTournamentRecords,
+      // Bounded per-draw flatten against the mutation's FINAL saved state. Uses tournamentEngineAsync (per-request
+      // async_hooks isolation, the same engine resolveMatchUpReferences uses) because the mutation engine instance does
+      // not expose query methods. It shares this request's instance state, which already holds the saved records, so
+      // the query reads them in place instead of copying the whole record once per draw. The query writes nothing.
+      flattenDraw: async (tournamentId: string, drawId: string) => {
+        if (!mutatedTournamentRecords?.[tournamentId]) return [];
+        if (asyncGlobalState.getTournamentRecords() !== mutatedTournamentRecords) {
+          asyncGlobalState.setTournamentRecords(mutatedTournamentRecords);
+        }
+        const res: any = await tournamentEngineAsync.allDrawMatchUps({ tournamentId, drawId, inContext: true });
+        // On a partial record a refusal must not read as a draw with no matchUps: fail the flush, which requests a
+        // snapshot repair from the stored record.
+        if (partial && !res?.matchUps) throw new Error(`partial record could not flatten draw ${drawId}`);
+        return res?.matchUps ?? [];
+      },
+    });
+    await projectionOutbox.enqueue(deltas);
+  } catch (err: any) {
+    Logger.error(`Projection outbox flush failed: ${err?.message}`, 'executionQueue');
+    await requestRepair(projectionOutbox, tournamentIds, 'enqueue_failed');
   }
 }
 

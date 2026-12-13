@@ -62,7 +62,7 @@ d('projection outbox fence and chunking (real Postgres)', () => {
     await pool.query(
       'CREATE TABLE IF NOT EXISTS tournaments (tournament_id TEXT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())',
     );
-    // every whole-record read selects through tournament_document() (061)
+    // the layout seam (061): a document tournament's record is its `data`
     await pool.query(readFileSync(join(__dirname, 'migrations', '061-tournament-storage-layout.sql'), 'utf8'));
     await pool.query(`CREATE TABLE IF NOT EXISTS projection_snapshot_requests (
       tournament_id TEXT PRIMARY KEY, requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), source TEXT,

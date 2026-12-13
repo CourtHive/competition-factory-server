@@ -98,6 +98,20 @@ live grant covering the particular match.
   </tbody>
 </table>
 
+## Realtime across processes (Socket.IO Redis adapter)
+
+<table>
+  <thead>
+    <tr><th style={{ textAlign: 'left' }}>Variable</th><th style={{ textAlign: 'left' }}>Default</th><th style={{ textAlign: 'left' }}>Description</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>SOCKET_IO_REDIS_ADAPTER</code></td><td><code>false</code></td><td>Set to <code>true</code> when several CFS processes serve one deployment. Every Socket.IO namespace (<code>/tmx</code>, <code>/public</code>, <code>/hiveid</code>) then broadcasts through Redis, so a room update reaches clients connected to any process. Only <code>true</code>, <code>false</code> or empty are accepted; anything else refuses to boot</td></tr>
+    <tr><td><code>SOCKET_IO_REDIS_URL</code></td><td><code>REDIS_URL</code></td><td>The Redis the adapter uses. Every process of a deployment must point at the same server and database index</td></tr>
+  </tbody>
+</table>
+
+Off, each process broadcasts only to its own sockets — correct for a single process, and the behaviour before the setting existed. On, the adapter (`@socket.io/redis-streams-adapter`) writes each broadcast to a Redis stream that every process reads, under the key `cfs:socket.io:<db index>`. While Redis is unreachable, broadcasts are held and delivered in order once it returns; the outage and the recovery are both logged (`SocketIoRedisAdapter`), and the server keeps running. Room presence counts sockets on every process; if the other processes do not answer within 3 seconds, it falls back to this process's sockets and logs that. The admin room listing (`rooms`) is always this process only. See `src/modules/messaging/realtime/redis-streams-io.adapter.ts`.
+
 ## Public Metrics
 
 <table>
