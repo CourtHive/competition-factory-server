@@ -111,6 +111,12 @@ export type PhysicalFootprintReader = (
 export interface ITournamentStorage {
   /** Present only for an opted-in tournament. A fallback result requires a whole-record read. */
   readerForTournament?(tournamentId: string): PhysicalFootprintReader | undefined;
+  /**
+   * Take ownership of these tournaments BEFORE reading them for a write (CFS_OWNER_EPOCH_GRANTS; a no-op when grants
+   * are off). A write committed by another process after the claim is fenced; one committed before it is in the read.
+   * Called inside the tournament lock and outside any command transaction.
+   */
+  claimTournaments?(tournamentIds: string[]): Promise<void>;
 
   /**
    * Save a tournament read partly by an authoritative `readerForTournament` read: its shell, the draws it loaded and
