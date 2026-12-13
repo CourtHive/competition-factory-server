@@ -1,5 +1,41 @@
 # Changelog
 
+## [5.1.0](https://github.com/CourtHive/competition-factory-server/compare/v5.0.5...v5.1.0) (2026-12-13)
+
+
+### Features
+
+* **projection:** build read-model deltas off the tournament lock ([#1405](https://github.com/CourtHive/competition-factory-server/issues/1405)) ([3fd584d](https://github.com/CourtHive/competition-factory-server/commit/3fd584d8e0bd49ac35604742e7e3f7ff4afa5577))
+* **realtime:** Socket.IO Redis adapter behind SOCKET_IO_REDIS_ADAPTER ([#1408](https://github.com/CourtHive/competition-factory-server/issues/1408)) ([8aac277](https://github.com/CourtHive/competition-factory-server/commit/8aac2770c5f7658c13f45ab8ba7ee63d61ea6a1c))
+* **routing:** bounded-load rendezvous placement within a pool ([#1410](https://github.com/CourtHive/competition-factory-server/issues/1410)) ([92c3da9](https://github.com/CourtHive/competition-factory-server/commit/92c3da93869bf40838f2b8737e8e52592d0732d2))
+* **routing:** placement table and pool routing in the router ([#1414](https://github.com/CourtHive/competition-factory-server/issues/1414)) ([92e20d3](https://github.com/CourtHive/competition-factory-server/commit/92e20d3a609b620791cef5dc46d6a64658f24bba))
+* **routing:** routing proxy in pass-through mode, and X-Tournament-Id allowed in CORS ([#1411](https://github.com/CourtHive/competition-factory-server/issues/1411)) ([14a496c](https://github.com/CourtHive/competition-factory-server/commit/14a496c8a50db903bc112e0be06d3c99898de102))
+* **storage:** a sharded tournament's shards are its record ([#1391](https://github.com/CourtHive/competition-factory-server/issues/1391)) ([854d080](https://github.com/CourtHive/competition-factory-server/commit/854d08094b225ec19ccba289c773a3defc8e9ee4))
+* **storage:** one participants row per sharded tournament, no record built in Postgres ([#1394](https://github.com/CourtHive/competition-factory-server/issues/1394)) ([153fedf](https://github.com/CourtHive/competition-factory-server/commit/153fedf3601ee13cd9ab052a8de2c13dd0afbe7c))
+* **storage:** ownership grants behind CFS_OWNER_EPOCH_GRANTS ([#1409](https://github.com/CourtHive/competition-factory-server/issues/1409)) ([4fb8557](https://github.com/CourtHive/competition-factory-server/commit/4fb85571ebaac99218aa49b5b00d451a21f92529))
+* **storage:** partial shard mutations load and save only the draws they touch ([#1392](https://github.com/CourtHive/competition-factory-server/issues/1392)) ([dcd1949](https://github.com/CourtHive/competition-factory-server/commit/dcd194963c83be17da3d632bd464ca13e92229b5))
+* **storage:** partial shard saves write only the rows the mutation's notices name ([#1393](https://github.com/CourtHive/competition-factory-server/issues/1393)) ([8c06fcd](https://github.com/CourtHive/competition-factory-server/commit/8c06fcd9163ff2714c9f22c6eee4e9e9f7442087))
+
+
+### Bug Fixes
+
+* **audit:** report only confirmed scheduling changes ([#1403](https://github.com/CourtHive/competition-factory-server/issues/1403)) ([e906c58](https://github.com/CourtHive/competition-factory-server/commit/e906c5856b4c04c7711716f7c59a7115715146f0))
+* **cache:** evict cached tournament reads after an admin provider move ([#1404](https://github.com/CourtHive/competition-factory-server/issues/1404)) ([fb9af48](https://github.com/CourtHive/competition-factory-server/commit/fb9af4849c559114534831437fb0bfdd86668181))
+* **cache:** evict every structure of a draw on its draw notice ([#1413](https://github.com/CourtHive/competition-factory-server/issues/1413)) ([7309648](https://github.com/CourtHive/competition-factory-server/commit/73096481b90ecd1c25e12adc820036b6209dc200))
+* **cache:** invalidate polling responses after wholesale saves ([#1400](https://github.com/CourtHive/competition-factory-server/issues/1400)) ([b9b0241](https://github.com/CourtHive/competition-factory-server/commit/b9b02415062fb28706fce053269b76c7eedd7d2f))
+* **cache:** prevent stale fills after a tournament mutation ([#1401](https://github.com/CourtHive/competition-factory-server/issues/1401)) ([7e84727](https://github.com/CourtHive/competition-factory-server/commit/7e84727443fa53dd36bdb05313ff07c9671bc824))
+* **deps:** update competition-factory to 8.2.0 ([#1415](https://github.com/CourtHive/competition-factory-server/issues/1415)) ([7d33dab](https://github.com/CourtHive/competition-factory-server/commit/7d33dab221e4a524c808745d47df7fd7597d3a33))
+* **relay:** resume scheduled delivery after a queue read failure ([#1402](https://github.com/CourtHive/competition-factory-server/issues/1402)) ([170027d](https://github.com/CourtHive/competition-factory-server/commit/170027d6450504cff52ee451e70007f30e2860c3))
+* **storage:** claim ownership before the read, not at save time ([#1412](https://github.com/CourtHive/competition-factory-server/issues/1412)) ([5a19545](https://github.com/CourtHive/competition-factory-server/commit/5a195453ac3504523b15c765343c72f923138061))
+* **storage:** keep match_up_index in step without locking unchanged rows ([#1395](https://github.com/CourtHive/competition-factory-server/issues/1395)) ([a38de03](https://github.com/CourtHive/competition-factory-server/commit/a38de0337b02c501f390c3533540bdbd3dd8fba2))
+* **storage:** keep participation history intact after a fenced save ([#1398](https://github.com/CourtHive/competition-factory-server/issues/1398)) ([7592eaf](https://github.com/CourtHive/competition-factory-server/commit/7592eaf60613df01e08b0dba6f07d980f467daad))
+* **sync:** retain mirrored mutations on upstream refusal ([#1399](https://github.com/CourtHive/competition-factory-server/issues/1399)) ([afca1e0](https://github.com/CourtHive/competition-factory-server/commit/afca1e0def40838d94a4baeac52074bba73952cd))
+
+
+### Documentation
+
+* **readme:** point agents and integrators to the factory skills ([#1396](https://github.com/CourtHive/competition-factory-server/issues/1396)) ([6272dbc](https://github.com/CourtHive/competition-factory-server/commit/6272dbc03ca879a4b75325d09cf7f4c14bcd2801))
+
 ## [5.0.5](https://github.com/CourtHive/competition-factory-server/compare/v5.0.4...v5.0.5) (2026-12-12)
 
 
