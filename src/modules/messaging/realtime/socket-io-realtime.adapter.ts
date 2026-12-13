@@ -10,6 +10,11 @@ import type {
   RealtimePublisher,
 } from './realtime.types';
 
+/** How long a presence read waits for other processes before answering with this process's sockets. */
+export const PRESENCE_READ_TIMEOUT_MS = 3_000;
+
+type PresenceSocket = { id: string; data: any };
+
 /** Per-connection map of room → epoch ms joined, written by the gateways via `recordRoomJoin`. */
 const ROOM_JOINED_AT = 'roomJoinedAt';
 
@@ -62,7 +67,7 @@ export class SocketIoRealtimeAdapter implements RealtimePublisher, RealtimePrese
   async members(channel: RealtimeChannel): Promise<PresenceMember[]> {
     const nsp = this.namespaces.get(channel.namespace);
     if (!nsp) return [];
-    const sockets = await nsp.in(channel.room).fetchSockets();
+    const sockets = await this.fetchRoomSockets(nsp, channel);
     return sockets.map((s) => ({
       connectionId: s.id,
       user: s.data?.user,
@@ -70,6 +75,37 @@ export class SocketIoRealtimeAdapter implements RealtimePublisher, RealtimePrese
     }));
   }
 
+  /**
+   * Under the Redis adapter (SOCKET_IO_REDIS_ADAPTER) `fetchSockets` asks every CFS process, and it first
+   * counts them through Redis. While Redis is unreachable that count waits on the reconnect, so an
+   * unbounded read would hang presence (and the admin endpoint built on it) for the whole outage. The read
+   * is bounded and falls back to this process's own sockets, logged. Under the default in-memory adapter
+   * `fetchSockets` is local and settles at once, so the bound never applies.
+   */
+  private async fetchRoomSockets(nsp: Namespace, channel: RealtimeChannel): Promise<PresenceSocket[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), PRESENCE_READ_TIMEOUT_MS);
+    });
+    const cluster = nsp.in(channel.room).fetchSockets();
+    // The losing side of the race still settles later, and a rejection there must not be unhandled.
+    cluster.catch(() => undefined);
+    let reason = `no answer within ${PRESENCE_READ_TIMEOUT_MS}ms`;
+    try {
+      const sockets = await Promise.race([cluster, bound]);
+      if (sockets) return sockets;
+    } catch (err) {
+      reason = (err as Error)?.message ?? String(err);
+    } finally {
+      clearTimeout(timer);
+    }
+    this.logger.warn(
+      `[realtime] presence for ${channel.room} on /${channel.namespace} is this process only: ${reason}`,
+    );
+    return nsp.local.in(channel.room).fetchSockets();
+  }
+
+  // This process's rooms only, under either adapter: Socket.IO has no cluster-wide room listing.
   async rooms(namespace: RealtimeNamespace, prefix: string): Promise<string[]> {
     const nsp = this.namespaces.get(namespace);
     if (!nsp) return [];

@@ -10,6 +10,7 @@ import { version } from 'competition-factory';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
 import { canAccessApiDocs } from './common/auth/canAccessApiDocs';
+import { configureSocketIoTransport } from './modules/messaging/realtime/redis-streams-io.adapter';
 import { CSP_REPORT_PATH, cspReportParser } from './modules/telemetry/csp-report.parser';
 import { UsersService } from './modules/users/users.service';
 import { COMPETITION_CLOCK_ENV, configureCompetitionClock } from './modules/factory/engines/competitionClockConfig';
@@ -170,6 +171,9 @@ async function bootstrap() {
   const appName = config.get('APP.name');
   const port = config.get('APP.port');
   const host = config.get('APP.host');
+
+  // Before listen(), which initialises the gateways: their namespaces take the adapter installed here.
+  configureSocketIoTransport(app, config.get('realtime.socketIoRedisAdapter'));
 
   await app.listen(port, host);
   Logger.verbose(`Application ${appName} is running on: ${await app.getUrl()}`);
