@@ -19,6 +19,7 @@ import {
 import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
+import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
 import { buildProjectionDeltas } from '../../projection/buildProjectionDeltas';
 import { tournamentEngineAsync, factoryConstants } from 'competition-factory';
 import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
@@ -37,8 +38,9 @@ import { newWriteScope } from '../../helpers/writeScope';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
-import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
+import type { ProjectionIntent } from '../../projection/projectionTypes';
+import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
 import type { WriteScope } from '../../helpers/writeScope';
@@ -286,52 +288,15 @@ export async function executionQueue(
             // it is no longer left to a manual rebuild: a failed span records a snapshot request
             // in the same transaction, which Projection-Producer serves from the stored record
             // (RECOVERY-004, Mentat/planning/RECOVERY_004_MISSED_ENQUEUE_REPAIR.md).
-            if (deltaBuffer && projectionOutbox && innerResult.success) {
-              try {
-                const deltas = await buildProjectionDeltas({
-                  intents: deltaBuffer.intents,
-                  tournamentRecords: mutatedTournamentRecords,
-                  // Bounded per-draw flatten against the mutation's FINAL saved state.
-                  // Uses tournamentEngineAsync (per-request async_hooks isolation — the
-                  // same engine resolveMatchUpReferences uses) because the mutation
-                  // engine instance does not expose query methods. It shares this
-                  // request's instance state, which already holds the saved records, so
-                  // the query reads them in place instead of copying the whole record
-                  // once per draw. Runs post-save, and the query writes nothing.
-                  flattenDraw: async (tournamentId: string, drawId: string) => {
-                    if (!mutatedTournamentRecords?.[tournamentId]) return [];
-                    if (asyncGlobalState.getTournamentRecords() !== mutatedTournamentRecords) {
-                      asyncGlobalState.setTournamentRecords(mutatedTournamentRecords);
-                    }
-                    const res: any = await tournamentEngineAsync.allDrawMatchUps({
-                      tournamentId,
-                      drawId,
-                      inContext: true,
-                    });
-                    // On a partial record a refusal must not read as a draw with no matchUps: fail the flush, which
-                    // requests a snapshot repair from the stored record.
-                    if (partial && !res?.matchUps) throw new Error(`partial record could not flatten draw ${drawId}`);
-                    return res?.matchUps ?? [];
-                  },
-                });
-                await projectionOutbox.enqueue(deltas);
-              } catch (err: any) {
-                Logger.error(`Projection outbox flush failed: ${err?.message}`, 'executionQueue');
-                await requestRepair(projectionOutbox, tournamentIds, 'enqueue_failed');
-              }
-
-              // PUBLIC PARTICIPANT DOCUMENTS (W3): one row per stale tournament, inside the lock and the command's
-              // transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
-              // participant or policy change requests one, so scoring adds nothing here. Fail-soft, as above.
-              try {
-                const stale = documentRequestTournamentIds({ intents: deltaBuffer.intents, methods, tournamentIds });
-                if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
-              } catch (err: any) {
-                Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
-                // a snapshot span rebuilds every read-model row of the tournament, documents' sources included
-                await requestRepair(projectionOutbox, tournamentIds, 'document_request_failed');
-              }
-            }
+            if (deltaBuffer && projectionOutbox && innerResult.success)
+              await flushProjection({
+                intents: deltaBuffer.intents,
+                projectionOutbox,
+                mutatedTournamentRecords,
+                partial: !!partial,
+                tournamentIds,
+                methods,
+              });
 
             await afterCommandCommit(async () => {
               // Now that save is complete, flush deferred cache deletions
@@ -653,6 +618,100 @@ async function resolveMatchUpReferences(
       params.drawId = found.matchUp.drawId;
       if (found.matchUp.eventId) params.eventId = found.matchUp.eventId;
     }
+  }
+}
+
+/**
+ * The read-model side of a successful mutation, inside its tournament lock and transaction: the projection deltas
+ * (built here in inline mode; recorded as intents for Projection-Producer in deferred mode) and the participant document
+ * requests. Fail-soft: a failure requests a snapshot repair instead of failing the mutation.
+ */
+async function flushProjection(args: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  mutatedTournamentRecords: Record<string, any>;
+  partial: boolean;
+  tournamentIds: string[];
+  methods: any[];
+}): Promise<void> {
+  if (deltaMode() === 'deferred') await requestDeferredDeltas(args);
+  else await enqueueInlineDeltas(args);
+
+  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, inside the lock and the
+  // command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
+  // participant or policy change requests one, so scoring adds nothing here. Fail-soft.
+  const { intents, projectionOutbox, tournamentIds, methods } = args;
+  try {
+    const stale = documentRequestTournamentIds({ intents, methods, tournamentIds });
+    if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
+  } catch (err: any) {
+    Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
+    // a snapshot span rebuilds every read-model row of the tournament, documents' sources included
+    await requestRepair(projectionOutbox, tournamentIds, 'document_request_failed');
+  }
+}
+
+/**
+ * DEFERRED (PROJECTION_DELTA_MODE=deferred, migration 073): no delta is built inside the lock. The intents the notices
+ * raised are recorded in the command's transaction, so they commit or roll back with the record exactly as inline
+ * deltas do, and Projection-Producer builds the rows from the stored record off the lock (deltaProducer.ts). A failed
+ * request falls back to a snapshot repair.
+ */
+async function requestDeferredDeltas({
+  intents,
+  projectionOutbox,
+  tournamentIds,
+}: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  tournamentIds: string[];
+}): Promise<void> {
+  try {
+    await projectionOutbox.requestDeltas(intentsByTournament(intents));
+  } catch (err: any) {
+    Logger.error(`Projection delta request failed: ${err?.message}`, 'executionQueue');
+    await requestRepair(projectionOutbox, tournamentIds, 'delta_request_failed');
+  }
+}
+
+/** INLINE (the default): build the deltas from the mutation's final state and enqueue them, inside the lock. */
+async function enqueueInlineDeltas({
+  intents,
+  projectionOutbox,
+  mutatedTournamentRecords,
+  partial,
+  tournamentIds,
+}: {
+  intents: ProjectionIntent[];
+  projectionOutbox: IProjectionOutboxStorage;
+  mutatedTournamentRecords: Record<string, any>;
+  partial: boolean;
+  tournamentIds: string[];
+}): Promise<void> {
+  try {
+    const deltas = await buildProjectionDeltas({
+      intents,
+      tournamentRecords: mutatedTournamentRecords,
+      // Bounded per-draw flatten against the mutation's FINAL saved state. Uses tournamentEngineAsync (per-request
+      // async_hooks isolation, the same engine resolveMatchUpReferences uses) because the mutation engine instance does
+      // not expose query methods. It shares this request's instance state, which already holds the saved records, so
+      // the query reads them in place instead of copying the whole record once per draw. The query writes nothing.
+      flattenDraw: async (tournamentId: string, drawId: string) => {
+        if (!mutatedTournamentRecords?.[tournamentId]) return [];
+        if (asyncGlobalState.getTournamentRecords() !== mutatedTournamentRecords) {
+          asyncGlobalState.setTournamentRecords(mutatedTournamentRecords);
+        }
+        const res: any = await tournamentEngineAsync.allDrawMatchUps({ tournamentId, drawId, inContext: true });
+        // On a partial record a refusal must not read as a draw with no matchUps: fail the flush, which requests a
+        // snapshot repair from the stored record.
+        if (partial && !res?.matchUps) throw new Error(`partial record could not flatten draw ${drawId}`);
+        return res?.matchUps ?? [];
+      },
+    });
+    await projectionOutbox.enqueue(deltas);
+  } catch (err: any) {
+    Logger.error(`Projection outbox flush failed: ${err?.message}`, 'executionQueue');
+    await requestRepair(projectionOutbox, tournamentIds, 'enqueue_failed');
   }
 }
 

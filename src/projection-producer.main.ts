@@ -9,6 +9,7 @@ import { describeProducerLockHolder, tryAcquireProducerLock } from './modules/fa
 import { drainParticipantDocumentRequests } from './modules/factory/projection/participantDocumentProducer';
 import { PostgresProjectionOutboxStorage } from './storage/postgres/postgres-projection-outbox.storage';
 import { drainSnapshotRequests } from './modules/factory/projection/snapshotProducer';
+import { drainDeltaRequests } from './modules/factory/projection/deltaProducer';
 import { getPostgresConfig } from './storage/postgres/postgres.config';
 import { attachPoolErrorHandler } from './storage/pool-error-handler';
 import { Logger } from '@nestjs/common';
@@ -17,6 +18,8 @@ import { Pool } from 'pg';
 
 /**
  * Projection-Producer: builds, in its own process so the build never runs on CFS's event loop,
+ *   - the read-model deltas of mutations recorded as intents in deferred mode (`PROJECTION_DELTA_MODE=deferred`;
+ *     Mentat/planning/CFS_HIVE_SCALE_PROGRAM.md 2.7), so no delta is built inside a tournament lock,
  *   - the read-model snapshot spans wholesale saves request in deferred mode (`PROJECTION_SNAPSHOT_MODE=deferred`;
  *     Mentat/planning/CFS_LARGE_SAVES.md §10), and
  *   - the public participant document spans that participant changes request, in every mode
@@ -70,15 +73,18 @@ async function run() {
 
   while (!stopping) {
     try {
-      // Snapshots first: a wholesale save's rows matter more to readers than a participant's public details, and a
-      // documents span read after a snapshot sees the same stored record either way.
+      // Deltas first: they carry live results. Then snapshots, which matter more to readers than a participant's public
+      // details; a documents span read after a snapshot sees the same stored record either way.
+      const deltas = await drainDeltaRequests(outbox, { limit: BATCH });
+      if (deltas.examined) logger.log(`drained deltas ${JSON.stringify(deltas)}`);
+      if (deltas.failed) logger.error(`deltas: ${deltas.failed} build(s) failed; intents kept for retry`);
       const snapshots = await drainSnapshotRequests(outbox, { limit: BATCH });
       if (snapshots.examined) logger.log(`drained snapshots ${JSON.stringify(snapshots)}`);
       const documents = await drainParticipantDocumentRequests(outbox, { limit: BATCH });
       if (documents.examined) logger.log(`drained participant documents ${JSON.stringify(documents)}`);
       if (documents.failed)
         logger.error(`participant documents: ${documents.failed} build(s) failed; requests kept for retry`);
-      if (!snapshots.examined && !documents.examined) await sleep(POLL_MS);
+      if (!deltas.examined && !snapshots.examined && !documents.examined) await sleep(POLL_MS);
     } catch (err: any) {
       logger.error(`drain failed: ${err?.message ?? String(err)}`);
       await sleep(POLL_MS);
