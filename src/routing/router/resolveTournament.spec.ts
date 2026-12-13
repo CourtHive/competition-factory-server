@@ -11,16 +11,29 @@ describe('resolveTournament', () => {
       expect(resolve('/factory/tournamentinfo/from-route?tournamentId=from-query', headers)).toEqual({
         kind: 'header',
         tournamentId: 'from-header',
+        tournamentIds: ['from-header'],
       });
     });
 
     it('routes a body-only mutation by the header alone', () => {
-      expect(resolve('/factory', { 'x-tournament-id': 'T-1' })).toEqual({ kind: 'header', tournamentId: 'T-1' });
+      expect(resolve('/factory', { 'x-tournament-id': 'T-1' })).toEqual({
+        kind: 'header',
+        tournamentId: 'T-1',
+        tournamentIds: ['T-1'],
+      });
     });
 
-    it('takes the first id of a comma-separated list and trims it', () => {
-      expect(resolve('/factory', { 'x-tournament-id': ' T-1 , T-2' })).toEqual({ kind: 'header', tournamentId: 'T-1' });
-      expect(resolve('/factory', { 'x-tournament-id': ', T-2' })).toEqual({ kind: 'header', tournamentId: 'T-2' });
+    it('routes by the first id of a comma-separated list, trimmed, and returns every id once', () => {
+      expect(resolve('/factory', { 'x-tournament-id': ' T-1 , T-2, T-1' })).toEqual({
+        kind: 'header',
+        tournamentId: 'T-1',
+        tournamentIds: ['T-1', 'T-2'],
+      });
+      expect(resolve('/factory', { 'x-tournament-id': ', T-2' })).toEqual({
+        kind: 'header',
+        tournamentId: 'T-2',
+        tournamentIds: ['T-2'],
+      });
     });
 
     it('falls through when the header is empty or absurdly long', () => {
@@ -28,6 +41,7 @@ describe('resolveTournament', () => {
       expect(resolve('/factory?tournamentId=Q', { 'x-tournament-id': 'x'.repeat(300) })).toEqual({
         kind: 'query',
         tournamentId: 'Q',
+        tournamentIds: ['Q'],
       });
     });
   });
@@ -49,11 +63,15 @@ describe('resolveTournament', () => {
       ['/admin/rankings-webhook/republish/T-1', 'T-1'],
       ['/factory/tournamentinfo/with%20space', 'with space'],
     ])('%s -> %s', (url, tournamentId) => {
-      expect(resolve(url)).toEqual({ kind: 'route', tournamentId });
+      expect(resolve(url)).toEqual({ kind: 'route', tournamentId, tournamentIds: [tournamentId] });
     });
 
     it('reads the route before the query', () => {
-      expect(resolve('/factory/tournamentinfo/R?tournamentId=Q')).toEqual({ kind: 'route', tournamentId: 'R' });
+      expect(resolve('/factory/tournamentinfo/R?tournamentId=Q')).toEqual({
+        kind: 'route',
+        tournamentId: 'R',
+        tournamentIds: ['R'],
+      });
     });
 
     it('does not match a longer or different path', () => {
@@ -70,8 +88,16 @@ describe('resolveTournament', () => {
 
   describe('query', () => {
     it('reads a tournamentId query parameter', () => {
-      expect(resolve('/factory/version?tournamentId=Q-1')).toEqual({ kind: 'query', tournamentId: 'Q-1' });
-      expect(resolve('/anything?a=1&tournamentId=Q%2F1')).toEqual({ kind: 'query', tournamentId: 'Q/1' });
+      expect(resolve('/factory/version?tournamentId=Q-1')).toEqual({
+        kind: 'query',
+        tournamentId: 'Q-1',
+        tournamentIds: ['Q-1'],
+      });
+      expect(resolve('/anything?a=1&tournamentId=Q%2F1')).toEqual({
+        kind: 'query',
+        tournamentId: 'Q/1',
+        tournamentIds: ['Q/1'],
+      });
     });
 
     it('ignores an empty one', () => {

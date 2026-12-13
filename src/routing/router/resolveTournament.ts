@@ -6,8 +6,8 @@ import type { IncomingHttpHeaders } from 'node:http';
  * In order, the first that applies wins:
  *
  * 1. `header`: `X-Tournament-Id`, which TMX and the mutation services set from the payload they already build. When it
- *    lists several ids (comma-separated), the first is the routing key; refusing a request whose tournaments sit in
- *    different pools is R4's job, once pools exist.
+ *    lists several ids (comma-separated), the first is the routing key and all of them are returned, so pool routing
+ *    can refuse a request whose tournaments are placed in different pools (R4).
  * 2. `route`: a tournament id in the path of a CFS route that carries one ({@link TOURNAMENT_ROUTES}).
  * 3. `query`: a `tournamentId` query parameter. No CFS route reads one today; it is accepted so a GET read that names
  *    its tournament that way is routed without a router change.
@@ -27,6 +27,8 @@ export const RESOLUTION_KINDS: readonly ResolutionKind[] = ['header', 'route', '
 export interface TournamentResolution {
   kind: ResolutionKind;
   tournamentId?: string;
+  /** Every tournament named, `tournamentId` first. Several only from a comma-separated header. */
+  tournamentIds?: string[];
 }
 
 /**
@@ -56,15 +58,15 @@ function usableId(raw: string | undefined): string | undefined {
   return id;
 }
 
-function fromHeader(headers: IncomingHttpHeaders): string | undefined {
+function fromHeader(headers: IncomingHttpHeaders): string[] {
   const raw = headers[TOURNAMENT_ID_HEADER_NAME];
   const value = Array.isArray(raw) ? raw.join(',') : raw;
-  if (!value) return undefined;
-  for (const part of value.split(',')) {
+  const ids = new Set<string>();
+  for (const part of value?.split(',') ?? []) {
     const id = usableId(part);
-    if (id) return id;
+    if (id) ids.add(id);
   }
-  return undefined;
+  return [...ids];
 }
 
 function decodeSegment(segment: string): string | undefined {
@@ -91,15 +93,15 @@ function splitUrl(url: string): { pathname: string; search: string } {
 
 export function resolveTournament(request: { url?: string; headers: IncomingHttpHeaders }): TournamentResolution {
   const header = fromHeader(request.headers);
-  if (header) return { kind: 'header', tournamentId: header };
+  if (header.length) return { kind: 'header', tournamentId: header[0], tournamentIds: header };
 
   const { pathname, search } = splitUrl(request.url ?? '/');
   const route = fromRoute(pathname);
-  if (route) return { kind: 'route', tournamentId: route };
+  if (route) return { kind: 'route', tournamentId: route, tournamentIds: [route] };
 
   if (search) {
     const query = usableId(new URLSearchParams(search).get(TOURNAMENT_ID_QUERY_PARAM) ?? undefined);
-    if (query) return { kind: 'query', tournamentId: query };
+    if (query) return { kind: 'query', tournamentId: query, tournamentIds: [query] };
   }
 
   return { kind: 'none' };
