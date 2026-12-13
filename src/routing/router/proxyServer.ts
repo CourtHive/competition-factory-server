@@ -1,6 +1,6 @@
+import { isRefusal, type ChooseUpstream, type UpstreamChoice, type UpstreamRefusal } from './upstream';
 import { resolveTournament, type TournamentResolution } from './resolveTournament';
 import { request as httpsRequest, Agent as HttpsAgent } from 'node:https';
-import type { ChooseUpstream } from './upstream';
 import { RouterStats } from './routerStats';
 import type { Duplex } from 'node:stream';
 import {
@@ -17,7 +17,8 @@ import {
 } from 'node:http';
 
 /**
- * The CFS routing proxy, in pass-through mode (Mentat/planning/CFS_HIVE_ROUTING_DESIGN.md §3, §9 R0).
+ * The CFS routing proxy (Mentat/planning/CFS_HIVE_ROUTING_DESIGN.md §3, §9): in pass-through mode (R0) or routing by
+ * pool (R4, `poolRouter.ts`), depending on the `chooseUpstream` it is given.
  *
  * Plain `node:http`: no framework in the path of a request, and no proxy library. Each request is
  * resolved to a tournament (`resolveTournament.ts`), handed to `chooseUpstream`, and streamed to the upstream with its
@@ -43,6 +44,10 @@ export interface RouterOptions {
   upstreams: readonly URL[];
   chooseUpstream: ChooseUpstream;
   logger?: RouterLogger;
+  /** Named on the health endpoint. */
+  mode?: string;
+  /** More of the health endpoint's body: the pool router's placement and its per-pool and per-process counters. */
+  describe?: () => Record<string, unknown>;
 }
 
 export interface Router {
@@ -152,7 +157,43 @@ function writeBadGateway(req: IncomingMessage, res: ServerResponse, reason: stri
 
 const BAD_GATEWAY_RAW = 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 
-export function createRouter({ upstreams, chooseUpstream, logger = silentLogger }: RouterOptions): Router {
+const refusalBody = (refusal: UpstreamRefusal) =>
+  JSON.stringify({ error: refusal.error, retryable: refusal.retryable, message: refusal.message });
+
+/** A refusal is answered by the router itself, once the client has finished sending (as {@link writeBadGateway}). */
+function writeRefusal(req: IncomingMessage, res: ServerResponse, refusal: UpstreamRefusal) {
+  const body = refusalBody(refusal);
+  const answer = () => {
+    if (res.headersSent || res.destroyed) return;
+    res.writeHead(refusal.status, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(body),
+      ...(refusal.retryable ? { 'retry-after': '1' } : {}),
+    });
+    res.end(body);
+  };
+  if (req.complete) return answer();
+  req.once('end', answer);
+  req.resume();
+}
+
+function rawRefusal(refusal: UpstreamRefusal): string {
+  const body = refusalBody(refusal);
+  return (
+    `HTTP/1.1 ${refusal.status} Refused\r\nConnection: close\r\nContent-Type: application/json\r\n` +
+    `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+  );
+}
+
+const isPromise = <T>(value: T | Promise<T>): value is Promise<T> => typeof (value as any)?.then === 'function';
+
+export function createRouter({
+  upstreams,
+  chooseUpstream,
+  logger = silentLogger,
+  mode = 'pass-through',
+  describe,
+}: RouterOptions): Router {
   const stats = new RouterStats();
   // Kept-alive upstream connections: without them every request would pay a TCP connect to CFS, which is cost the
   // router adds and R0 exists to measure, not to inflate. Node drops a pooled socket before the upstream's advertised
@@ -167,14 +208,36 @@ export function createRouter({ upstreams, chooseUpstream, logger = silentLogger 
     return https ? httpsRequest({ ...base, ...options }) : httpRequest({ ...base, ...options });
   }
 
-  function choose(resolution: TournamentResolution, req: IncomingMessage): URL | undefined {
+  const chooseFailed = (req: IncomingMessage, err: unknown) => {
+    stats.countUpstreamError();
+    logger.error(`chooseUpstream failed for ${req.method} ${pathOnly(req.url)}: ${errorText(err)}`);
+    return undefined;
+  };
+
+  /**
+   * The upstream (or a refusal) for a request: synchronous when the chooser answers from its cache, a promise when it
+   * must read first. A chooser that throws or rejects answers 502 for that request only.
+   */
+  function choose(
+    resolution: TournamentResolution,
+    req: IncomingMessage,
+  ): UpstreamChoice | undefined | Promise<UpstreamChoice | undefined> {
     try {
-      return chooseUpstream({ tournamentId: resolution.tournamentId, request: req });
+      const choice = chooseUpstream({
+        tournamentId: resolution.tournamentId,
+        tournamentIds: resolution.tournamentIds,
+        request: req,
+      });
+      return isPromise(choice) ? choice.catch((err) => chooseFailed(req, err)) : choice;
     } catch (err) {
-      stats.countUpstreamError();
-      logger.error(`chooseUpstream failed for ${req.method} ${pathOnly(req.url)}: ${errorText(err)}`);
-      return undefined;
+      return chooseFailed(req, err);
     }
+  }
+
+  /** Runs `then` with the choice, now or once it is known; the request is left unread (unbuffered) meanwhile. */
+  function withChoice(choice: ReturnType<typeof choose>, then: (choice: UpstreamChoice | undefined) => void) {
+    if (isPromise(choice)) void choice.then(then);
+    else then(choice);
   }
 
   function writeHealth(req: IncomingMessage, res: ServerResponse) {
@@ -186,9 +249,10 @@ export function createRouter({ upstreams, chooseUpstream, logger = silentLogger 
     }
     const body = JSON.stringify({
       status: 'ok',
-      mode: 'pass-through',
+      mode,
       upstreams: upstreams.map((url) => url.href),
       ...stats.snapshot(),
+      ...describe?.(),
       measures: {
         routing: 'request headers received -> upstream request issued: resolution, upstream choice, header copy',
         upstreamHeaders:
@@ -210,9 +274,18 @@ export function createRouter({ upstreams, chooseUpstream, logger = silentLogger 
 
     const resolution = resolveTournament(req);
     stats.countRequest(resolution.kind);
-    const target = choose(resolution, req);
-    if (!target) return writeBadGateway(req, res, 'no upstream');
+    // A client that resets while the chooser reads must not take the router down; forwardRequest takes over after.
+    req.on('error', () => undefined);
+    withChoice(choose(resolution, req), (choice) => {
+      // The client may have gone while the chooser read: nothing to forward, and nobody to answer.
+      if (req.destroyed || res.destroyed) return void stats.countClientError();
+      if (!choice) return writeBadGateway(req, res, 'no upstream');
+      if (isRefusal(choice)) return writeRefusal(req, res, choice);
+      forwardRequest(req, res, choice, startedAt);
+    });
+  }
 
+  function forwardRequest(req: IncomingMessage, res: ServerResponse, target: URL, startedAt: bigint) {
     const upstreamReq = openUpstream(target, {
       method: req.method,
       path: upstreamPath(target, req.url),
@@ -267,10 +340,16 @@ export function createRouter({ upstreams, chooseUpstream, logger = silentLogger 
 
     const resolution = resolveTournament(req);
     stats.countUpgrade(resolution.kind);
-    const target = choose(resolution, req);
-    if (!target) return void socket.end(BAD_GATEWAY_RAW);
+    withChoice(choose(resolution, req), (choice) => {
+      if (socket.destroyed) return;
+      if (!choice) return void socket.end(BAD_GATEWAY_RAW);
+      if (isRefusal(choice)) return void socket.end(rawRefusal(choice));
+      upstreamReq = tunnel(req, socket, head, choice, startedAt);
+    });
+  }
 
-    upstreamReq = openUpstream(target, {
+  function tunnel(req: IncomingMessage, socket: Duplex, head: Buffer, target: URL, startedAt: bigint) {
+    const upstreamReq = openUpstream(target, {
       method: req.method,
       path: upstreamPath(target, req.url),
       headers: requestHeaders(req, true),
@@ -326,6 +405,7 @@ export function createRouter({ upstreams, chooseUpstream, logger = silentLogger 
     });
 
     upstreamReq.end();
+    return upstreamReq;
   }
 
   const server = createServer(handleRequest);
