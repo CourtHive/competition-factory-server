@@ -125,6 +125,7 @@ describe('FactoryController', () => {
 
     const mockCache = {
       get: vi.fn().mockResolvedValue(undefined),
+      mget: vi.fn(async (keys: string[]) => keys.map(() => undefined)),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -193,6 +194,7 @@ describe('FactoryController', () => {
 
     const mockCache = {
       get: vi.fn().mockResolvedValue(undefined),
+      mget: vi.fn(async (keys: string[]) => keys.map(() => undefined)),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -578,6 +580,9 @@ describe('FactoryController', () => {
 
     const mockCache = {
       get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      mget: vi.fn(async (keys: string[]) =>
+        keys.map((key) => (key.startsWith('http-') ? 'fixture-revision' : undefined)),
+      ),
       set: vi.fn(),
       del: vi.fn().mockResolvedValue(undefined),
     } as unknown as any;
@@ -996,6 +1001,9 @@ describe('FactoryController eventdata — participantsVersion', () => {
 
   const mockCache = {
     get: vi.fn((key: string) => Promise.resolve(key.startsWith('http-') ? 'fixture-revision' : undefined)),
+    mget: vi.fn(async (keys: string[]) =>
+      keys.map((key) => (key.startsWith('http-') ? 'fixture-revision' : undefined)),
+    ),
     set: vi.fn(),
     del: vi.fn().mockResolvedValue(undefined),
   } as unknown as any;
