@@ -1,3 +1,4 @@
+import { warmEventDataCache } from './functions/private/warmEventDataCache';
 import { attachedParticipantPolicy, resolvePublicParticipantPolicy } from './functions/public/participantPrivacyPolicy';
 import { readStoredDrawIds, scheduleDrawIntegrityScan, snapshotSavedDraws } from './helpers/executionQueueIntegrity';
 import { BadRequestException, ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
@@ -789,6 +790,21 @@ export class FactoryService {
       { tournamentId, withMatchUpStats, withStructureDetails, usePublishState, withVenueData },
       this.tournamentStorage,
     );
+  }
+
+  warmEventResponses(
+    evictedEventKeys: string[],
+    cacheManager: Parameters<typeof warmEventDataCache>[0]['cacheManager'],
+    addressFor: (key: string) => Promise<string>,
+    trackKey: (address: string) => void,
+  ) {
+    return warmEventDataCache({
+      evictedEventKeys,
+      cacheManager,
+      storage: this.tournamentStorageService,
+      addressFor,
+      trackKey,
+    });
   }
 
   async getEventData({

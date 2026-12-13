@@ -44,7 +44,9 @@ it.each([true, false])(
     const findTournamentRecord = vi.fn().mockResolvedValue({ tournamentRecord: record });
     const fetchTournamentRecords = vi.fn().mockResolvedValue({ tournamentRecords: { [tournamentId]: record } });
     const storage = { findTournamentRecord, fetchTournamentRecords } as never;
-    const values = new Map();
+    const values = Object.assign(new Map(), {
+      mget: async (keys: string[]) => keys.map((key) => values.get(key)),
+    });
     const delivery = new FactoryHttpDelivery(undefined as never, undefined as never, values as never);
     const reads = [
       { key: 'ged|' + tournamentId + '|' + eventId, load: (p) => getEventData(p, storage) },

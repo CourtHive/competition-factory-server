@@ -47,6 +47,7 @@ function build(serviceResult: any, canRead = false) {
   const store = new Map<string, any>();
   const cache = {
     get: vi.fn(async (key: string) => store.get(key)),
+    mget: vi.fn(async (keys: string[]) => keys.map((key) => store.get(key))),
     set: vi.fn(async (key: string, value: any) => store.set(key, value)),
     del: vi.fn(async (key: string) => store.delete(key)),
   };
