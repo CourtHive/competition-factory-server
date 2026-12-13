@@ -164,6 +164,23 @@ For a simulation trial, the Hecaton handoff gives the request shapes, tournament
 per-part counters that distinguish a physical read, a cache hit and a whole-record fallback.
 [Hecaton rollout checks](https://github.com/CourtHive/Mentat/blob/main/scripts/simulation/hecaton/CFS_READER_HANDOFF.md)
 
+## Ownership grants (one writer per tournament)
+
+Every save carries a fencing token, `owner_epoch` (migration 042): the tournaments row refuses a save whose epoch is
+lower than its own, and the save reports `fenced`. Until ownership grants are on, every writer carries epoch 0, so the
+fence never fires.
+
+Set `CFS_OWNER_EPOCH_GRANTS=true` and a CFS process **claims** a tournament the first time it writes it: it raises the
+row's `owner_epoch` by one, on its own connection so the claim stands even if that save rolls back, and keeps the
+epoch for its later saves. Any other process's later save at a lower epoch is fenced; the fenced process forgets its
+grant and claims again on its next write, after re-reading the record. A tournament with no row yet is created at
+epoch 0 and claimed by its next write.
+
+The fence matters most for whole-record saves, which carry no revision check: without grants, a whole-record save
+from a stale read silently replaces another process's change. Turn grants on only for a whole deployment, and only
+with routing that sends each tournament to one process: the first claim fences every writer still at epoch 0, and two
+processes that both receive one tournament's writes take it from each other on every write.
+
 ## Key Files
 
 <table>
