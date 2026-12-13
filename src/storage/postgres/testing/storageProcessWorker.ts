@@ -1,12 +1,12 @@
+import { PostgresTournamentStorage } from '../postgres-tournament.storage';
+import { returnTournamentToDocument } from '../returnToDocument';
+import { measureShardCache } from '../shardCacheObservation';
+import { Pool } from 'pg';
 import type {
   FootprintNarrowing,
   FootprintRowScope,
   PhysicalFootprintRequest,
 } from '../../interfaces/tournament-storage.interface';
-import { PostgresTournamentStorage } from '../postgres-tournament.storage';
-import { returnTournamentToDocument } from '../returnToDocument';
-import { measureShardCache } from '../shardCacheObservation';
-import { Pool } from 'pg';
 
 /**
  * Test support: one server process's storage, driven over IPC by a spec (entry: storageProcess.mjs). It is built the

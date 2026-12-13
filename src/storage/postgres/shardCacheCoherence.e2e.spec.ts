@@ -1,8 +1,8 @@
 import type { Edit, ReadRequest, StorageCommand } from './testing/storageProcessWorker';
 import type { FootprintRowScope } from '../interfaces/tournament-storage.interface';
 import { readPhysicalFootprint } from './physicalFootprintReader';
-import { mocksEngine, tools } from 'competition-factory';
 import { fork, type ChildProcess } from 'node:child_process';
+import { mocksEngine, tools } from 'competition-factory';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
