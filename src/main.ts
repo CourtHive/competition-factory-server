@@ -15,6 +15,7 @@ import { CSP_REPORT_PATH, cspReportParser } from './modules/telemetry/csp-report
 import { UsersService } from './modules/users/users.service';
 import { COMPETITION_CLOCK_ENV, configureCompetitionClock } from './modules/factory/engines/competitionClockConfig';
 import { applyBodyParsers, IMPORT_BODY_LIMIT_ENV, resolveImportBodyLimit } from './common/bodyParsers';
+import { applyServerKeepAlive } from './common/httpKeepAlive';
 import compression from 'compression';
 
 // constants and interfaces
@@ -157,6 +158,9 @@ async function bootstrap() {
   // Before listen(), which initialises the gateways: their namespaces take the adapter installed here.
   configureSocketIoTransport(app, config.get('realtime.socketIoRedisAdapter'));
 
+  // Far longer than the router keeps an idle connection to this process, so it never sends down one this server is
+  // closing (httpKeepAlive.ts).
+  applyServerKeepAlive(app.getHttpServer());
   await app.listen(port, host);
   Logger.verbose(`Application ${appName} is running on: ${await app.getUrl()}`);
   Logger.verbose(`Server version: ${serverVersion}`);

@@ -1,4 +1,5 @@
 import { isRefusal, type ChooseUpstream, type UpstreamChoice, type UpstreamRefusal } from './upstream';
+import { applyServerKeepAlive, UPSTREAM_IDLE_TIMEOUT_MS } from '../../common/httpKeepAlive';
 import { resolveTournament, type TournamentResolution } from './resolveTournament';
 import { request as httpsRequest, Agent as HttpsAgent } from 'node:https';
 import { RouterStats } from './routerStats';
@@ -196,10 +197,13 @@ export function createRouter({
 }: RouterOptions): Router {
   const stats = new RouterStats();
   // Kept-alive upstream connections: without them every request would pay a TCP connect to CFS, which is cost the
-  // router adds and R0 exists to measure, not to inflate. Node drops a pooled socket before the upstream's advertised
-  // `Keep-Alive: timeout`, so a request is not sent down a connection the upstream is closing.
-  const httpAgent = new HttpAgent({ keepAlive: true });
-  const httpsAgent = new HttpsAgent({ keepAlive: true });
+  // router adds and R0 exists to measure, not to inflate. A pooled connection must be dropped well before the upstream
+  // closes it, or a request sent down it as the upstream's keep-alive timer fires is reset unread (httpKeepAlive.ts).
+  // The idle `timeout` is what bounds it: Node's agent honours an upstream's `Keep-Alive: timeout=` hint (less 1s) only
+  // by lowering an agent timeout, so with none set it keeps an idle socket forever, whatever the upstream advertises.
+  // On a request it is a socket timeout the agent ignores, so it never cuts a slow response.
+  const httpAgent = new HttpAgent({ keepAlive: true, timeout: UPSTREAM_IDLE_TIMEOUT_MS });
+  const httpsAgent = new HttpsAgent({ keepAlive: true, timeout: UPSTREAM_IDLE_TIMEOUT_MS });
   const tunnels = new Set<Duplex>();
 
   function openUpstream(target: URL, options: RequestOptions): ClientRequest {
@@ -311,7 +315,10 @@ export function createRouter({
     upstreamReq.on('error', (err) => {
       if (clientGone) return;
       stats.countUpstreamError();
-      logger.warn(`upstream ${target.host} ${req.method} ${pathOnly(req.url)}: ${errorText(err)}`);
+      // A reused connection tells a keep-alive race (the upstream closed it as the request went out) from a fresh one
+      // the upstream refused or reset.
+      const connection = upstreamReq.reusedSocket ? ' (reused connection)' : '';
+      logger.warn(`upstream ${target.host} ${req.method} ${pathOnly(req.url)}: ${errorText(err)}${connection}`);
       if (res.headersSent) return void res.destroy();
       // The upstream will not read the rest of the body; the 502 waits for the client to finish sending it.
       req.unpipe(upstreamReq);
@@ -409,6 +416,8 @@ export function createRouter({
   }
 
   const server = createServer(handleRequest);
+  // The router is the upstream of whatever fronts it, so it holds an idle connection as long as CFS does.
+  applyServerKeepAlive(server);
   server.on('upgrade', handleUpgrade);
   // A malformed request or a client reset before a request was parsed: answer what can be answered, drop the rest.
   server.on('clientError', (err: any, socket: Duplex) => {
