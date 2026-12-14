@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.1.1](https://github.com/CourtHive/competition-factory-server/compare/v5.1.0...v5.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.3.0 ([#1422](https://github.com/CourtHive/competition-factory-server/issues/1422)) ([c15d741](https://github.com/CourtHive/competition-factory-server/commit/c15d7417133b0753ac2dd6d41c3af42bf43a5373))
+* **router:** stop reusing an upstream connection the upstream is about to close ([#1421](https://github.com/CourtHive/competition-factory-server/issues/1421)) ([22880de](https://github.com/CourtHive/competition-factory-server/commit/22880de189f74c58f62448620cbfed6db91789b5))
+
+
+### Documentation
+
+* **readme:** point agents and integrators to the factory skills ([#1423](https://github.com/CourtHive/competition-factory-server/issues/1423)) ([5cd702b](https://github.com/CourtHive/competition-factory-server/commit/5cd702bff9fa7cf8ef7620d1e065108f22f9fde3))
+
 ## [5.1.0](https://github.com/CourtHive/competition-factory-server/compare/v5.0.5...v5.1.0) (2026-12-13)
 
 
