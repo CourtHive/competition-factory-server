@@ -229,3 +229,31 @@ describe('PROJECTION_DELTA_MODE=deferred', () => {
     expect(projectionOutbox.requestSnapshots).toHaveBeenCalledWith([tournamentId], 'delta_request_failed');
   });
 });
+
+it('sends one DEL per cache key after a score, however many notices evicted it', async () => {
+  const cacheManager = { del: vi.fn(async () => undefined), set: vi.fn(async () => undefined) };
+  const drawDefinition = defined(template.events?.[0]?.drawDefinitions?.[0]);
+  const structure: any = defined(drawDefinition.structures?.[0]);
+  const matchUp = defined(defined(structure.matchUps as any[]).find((m: any) => m.roundNumber === 1));
+  const { outcome } = mocksEngine.generateOutcomeFromScoreString({ scoreString: '6-1 6-1', winningSide: 1 });
+
+  const result: any = await run(
+    {
+      tournamentIds: [tournamentId],
+      methods: [
+        {
+          method: 'setMatchUpStatus',
+          params: { drawId: drawDefinition.drawId, matchUpId: matchUp.matchUpId, outcome },
+        },
+      ],
+    },
+    storage(),
+    { cacheManager },
+  );
+
+  expect(result.success).toBe(true);
+  const keys = cacheManager.del.mock.calls.map((call: any[]) => call[0]);
+  expect(keys).toContain(`gti|${tournamentId}`);
+  expect(keys).toContain(`gdd|${tournamentId}|${drawDefinition.drawId}`);
+  expect(keys.length).toBe(new Set(keys).size);
+});
