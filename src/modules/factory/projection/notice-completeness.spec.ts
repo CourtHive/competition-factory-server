@@ -18,7 +18,7 @@ import { buildSnapshotDeltas } from './buildSnapshotDeltas';
 import asyncGlobalState from '../engines/asyncGlobalState';
 import { defined } from '../../../tests/helpers/defined';
 import { ProjectionIntent } from './projectionTypes';
-import { createDeltaBuffer } from './deltaBuffer';
+import { createDeltaBuffer, withDrawChangeFlattens } from './deltaBuffer';
 import { deltasFor } from './deltaProducer';
 
 /**
@@ -57,6 +57,7 @@ type CaseResult = {
   topics: Record<string, number>;
   unsubscribedTopics: string[];
   intents: Record<string, number>;
+  deltas: number; // outbox rows the incremental path wrote
   rebuildChanged: string[]; // tables whose rows the mutation changed (rebuild vs baseline): non-vacuity
   divergences: Divergence[];
 };
@@ -105,7 +106,8 @@ async function mutate(record: any, methods: any[]) {
   return {
     error,
     topics,
-    intents: jsonbRoundTrip(deltaBuffer.intents) as ProjectionIntent[],
+    // as executionQueue hands them to the flush: with the per-request draw-change flattens
+    intents: jsonbRoundTrip(withDrawChangeFlattens(deltaBuffer.intents)) as ProjectionIntent[],
     after: structuredClone(after),
   };
 }
@@ -181,6 +183,7 @@ async function measure(name: string, generateOptions: any, setup: Step[], measur
     topics: res.topics,
     unsubscribedTopics: Object.keys(res.topics).filter((t) => !subscribed.has(t)),
     intents,
+    deltas: incrementalDeltas.length,
     rebuildChanged: changedTables(applyDeltas(baseline), rebuilt),
     divergences: diffTables(incremental, rebuilt),
   };
@@ -629,10 +632,6 @@ CASES.push({
 //     only); MODIFY_TOURNAMENT_DETAIL maps to `touchTournament` only. Neither re-flattens match_ups.
 //   - a TEAM line-up change: MODIFY_MATCHUP for the dual → slim row; the rubbers' competitor rows are never rebuilt.
 const EXPECTED_DIVERGENCE: Record<string, string[]> = {
-  // A round-naming policy attached to a draw is noticed only as MODIFY_DRAW_DEFINITION, which writes the draws and
-  // structures rows. Re-flattening on it is decided per request and scoped to the notice's structureIds: the record
-  // sharding workstream's step 3 (CFS projection), which un-pins this.
-  'attachPolicies (round naming, draw)': ['match_ups:columns:round_name'],
   // Re-flattened (flattenTournamentDraws), but the factory's per-draw read ignored tournament-level policies until the
   // fix in competition-factory after 8.3.1 (fix/draw-reads-tournament-policies). Un-pin with that factory bump.
   'attachPolicies (round naming, tournament)': ['match_ups:columns:round_name'],

@@ -169,16 +169,70 @@ export function recordEntries(buffer: DeltaBuffer | undefined, params: any[]): v
 }
 
 /** ADD_DRAW_DEFINITION `{ drawDefinition, tournamentId, eventId }` / MODIFY_DRAW_DEFINITION
- *  `{ tournamentId, eventId, drawDefinition }`. Re-project the draw + its top-level
+ *  `{ tournamentId, eventId, drawDefinition, structureIds }`. Re-project the draw + its
  *  structures. (ADD_DRAW_DEFINITION also flattens matchUps via recordAddDraw — this is
- *  additive.) */
-export function recordDraw(buffer: DeltaBuffer | undefined, params: any[]): void {
+ *  additive.)
+ *
+ *  With `scoped`, the intent carries the notice's `structureIds`: the structures the call changed, joined across the
+ *  notices the factory coalesced (factory 8.3). A notice that lists none cannot be attributed and stays unscoped, the
+ *  fail-safe direction. A new draw is never scoped: every one of its structures is new. */
+export function recordDraw(buffer: DeltaBuffer | undefined, params: any[], { scoped = false } = {}): void {
   if (!buffer || !Array.isArray(params)) return;
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     const drawId = item?.drawDefinition?.drawId ?? item?.drawId;
-    if (tournamentId && drawId) push(buffer, { kind: 'draw', tournamentId, drawId });
+    if (!tournamentId || !drawId) continue;
+    const structureIds = scoped ? namedStructureIds(item?.structureIds) : undefined;
+    push(
+      buffer,
+      structureIds ? { kind: 'draw', tournamentId, drawId, structureIds } : { kind: 'draw', tournamentId, drawId },
+    );
   }
+}
+
+function namedStructureIds(listed: unknown): string[] | undefined {
+  if (!Array.isArray(listed) || !listed.length || !listed.every((id) => typeof id === 'string' && id)) return undefined;
+  return [...new Set(listed as string[])].sort();
+}
+
+/**
+ * Decided once per request, when its intents are complete: a draw change that came with no matchUp notice for its
+ * draw (a round-naming policy attached to the draw, a structure renamed) can still move matchUp rows (`round_name`,
+ * `structure_name`), and nothing else in the request will write them. Each such draw is flattened, limited to the
+ * structures its notices named. A draw whose matchUps the request already writes (a score, a position change, a new
+ * draw) gets no extra flatten.
+ *
+ * Here and not in the builder: Projection-Producer groups the intents of many requests, after which "this request
+ * changed only the draw" can no longer be told.
+ */
+export function withDrawChangeFlattens(intents: ProjectionIntent[]): ProjectionIntent[] {
+  const written = new Set<string>(); // tid::drawId, or tid::* for every draw of a tournament
+  for (const intent of intents) {
+    if (intent.kind === 'flattenDraw') written.add(`${intent.tournamentId}::${intent.drawId}`);
+    else if (intent.kind === 'flattenTournamentDraws') written.add(`${intent.tournamentId}::*`);
+    else if (intent.kind === 'matchUpResult' && intent.drawId) written.add(`${intent.tournamentId}::${intent.drawId}`);
+  }
+  // tid::drawId → the draw's scope: the structures named, or null once any notice for it named none
+  const scopes = new Map<string, { tournamentId: string; drawId: string; structureIds: Set<string> | null }>();
+  for (const intent of intents) {
+    if (intent.kind !== 'draw') continue;
+    const key = `${intent.tournamentId}::${intent.drawId}`;
+    if (written.has(key) || written.has(`${intent.tournamentId}::*`)) continue;
+    const scope = scopes.get(key) ?? {
+      tournamentId: intent.tournamentId,
+      drawId: intent.drawId,
+      structureIds: new Set(),
+    };
+    if (!intent.structureIds) scope.structureIds = null;
+    else for (const structureId of intent.structureIds) scope.structureIds?.add(structureId);
+    scopes.set(key, scope);
+  }
+  const flattens: ProjectionIntent[] = [...scopes.values()].map(({ tournamentId, drawId, structureIds }) =>
+    structureIds
+      ? { kind: 'flattenDraw', tournamentId, drawId, structureIds: [...structureIds].sort() }
+      : { kind: 'flattenDraw', tournamentId, drawId },
+  );
+  return flattens.length ? [...intents, ...flattens] : intents;
 }
 
 /** PUBLISH_ORDER_OF_PLAY `{ tournamentId, scheduledDates, eventIds }` / UNPUBLISH_ORDER_OF_PLAY
