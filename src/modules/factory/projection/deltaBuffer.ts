@@ -86,6 +86,13 @@ export function recordMatchUpResult(buffer: DeltaBuffer | undefined, item: any):
 
 // ── tournament detail / participants / publish ──────────────────────────────
 
+/** MODIFY_TOURNAMENT_DETAIL carrying `appliedPolicies`: tournament policies changed, so every draw is re-flattened. */
+export function recordTournamentPolicies(buffer: DeltaBuffer | undefined, tournamentId: string | undefined): void {
+  if (!buffer) return;
+  const tid = tidOf(buffer, tournamentId);
+  if (tid) push(buffer, { kind: 'flattenTournamentDraws', tournamentId: tid });
+}
+
 export function recordTouchTournament(buffer: DeltaBuffer | undefined, tournamentId: string | undefined): void {
   if (!buffer) return;
   const tid = tidOf(buffer, tournamentId);
