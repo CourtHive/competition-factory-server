@@ -90,14 +90,31 @@ export function recordTouchTournament(buffer: DeltaBuffer | undefined, tournamen
  *  Entry membership/person may have changed → refresh the entries fact. */
 export function recordParticipants(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
-  const seen = new Set<string>();
+  // One entries intent per tournament, scoped to the participants the notices named. A notice that names none (or a
+  // participant without an id) cannot be scoped, so its tournament falls back to the whole entries refresh.
+  const scopes = new Map<string, Set<string> | undefined>();
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     if (!tournamentId) continue;
-    if (!seen.has(tournamentId)) {
-      seen.add(tournamentId);
-      push(buffer, { kind: 'participants', tournamentId });
-    }
+    const named: string[] = Array.isArray(item?.participants)
+      ? item.participants.map((p: any) => p?.participantId)
+      : [];
+    const scoped = named.length > 0 && named.every(Boolean);
+    const prior = scopes.has(tournamentId) ? scopes.get(tournamentId) : new Set<string>();
+    if (!prior || !scoped) scopes.set(tournamentId, undefined);
+    else scopes.set(tournamentId, new Set([...prior, ...named]));
+  }
+  for (const [tournamentId, ids] of scopes) {
+    push(
+      buffer,
+      ids
+        ? { kind: 'participants', tournamentId, participantIds: [...ids].sort() }
+        : { kind: 'participants', tournamentId },
+    );
+  }
+  for (const item of params) {
+    const tournamentId = tidOf(buffer, item?.tournamentId);
+    if (!tournamentId) continue;
     // The `participants` intent above refreshes the ENTRIES fact only. A participant's
     // name is also denormalized onto `match_up_competitors.participant_name`, which is
     // written exclusively by the draw-scoped flatten — so a rename left those rows stale
@@ -124,13 +141,17 @@ export function recordParticipants(buffer: DeltaBuffer | undefined, params: any[
  *  notice-completeness work; before that, entries only refreshed on ADD/MODIFY_PARTICIPANTS.) */
 export function recordEntries(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
+  // Entry rows are event-grained (entryRows walks event.entries), so a notice naming its event re-projects only that
+  // event's entries. One without an eventId falls back to the whole tournament's entries.
   const seen = new Set<string>();
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
-    if (tournamentId && !seen.has(tournamentId)) {
-      seen.add(tournamentId);
-      push(buffer, { kind: 'entries', tournamentId });
-    }
+    if (!tournamentId) continue;
+    const eventId: string | undefined = item?.eventId || undefined;
+    const key = `${tournamentId}::${eventId ?? '*'}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    push(buffer, eventId ? { kind: 'entries', tournamentId, eventId } : { kind: 'entries', tournamentId });
   }
 }
 
