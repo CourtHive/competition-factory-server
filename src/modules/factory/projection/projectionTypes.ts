@@ -15,8 +15,12 @@ export type ProjectionIntent =
   // model until something unrelated re-flattens their draw.
   | { kind: 'participantName'; tournamentId: string; participantId: string; participantName: string | null }
   | { kind: 'touchTournament'; tournamentId: string }
-  | { kind: 'participants'; tournamentId: string }
-  | { kind: 'entries'; tournamentId: string }
+  // Entries refresh scope. With `participantIds`, only those participants' entry rows are re-projected (a participant
+  // change moves only their person/team columns); with `eventId`, only that event's entry set is replaced. Without
+  // either (a notice that did not name them, a rebuild, an intent recorded before the scope existed) the whole
+  // tournament's entries are replaced, as before.
+  | { kind: 'participants'; tournamentId: string; participantIds?: string[] }
+  | { kind: 'entries'; tournamentId: string; eventId?: string }
   | { kind: 'events'; tournamentId: string }
   | { kind: 'draw'; tournamentId: string; drawId: string }
   | { kind: 'seeds'; tournamentId: string; structureId: string }

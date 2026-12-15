@@ -933,6 +933,115 @@ describe('projection conformance — incremental path ≡ rebuild path (byte-ide
     expect(snapshot(tables, 'entries')).toEqual(before); // genuinely unchanged
   });
 
+  // Scoped entries refreshes: a change to one event's entries, or to a participant, re-projects only that event or
+  // that participant's rows, and still converges to cast() — including when the scoped set SHRINKS.
+  describe('scoped entries refresh', () => {
+    const castEntriesOf = (tournamentRecord: any) =>
+      [...((readModel.cast({ tournamentRecord }).rows as any).entries ?? [])].sort((a: any, b: any) =>
+        keyString('entries', a).localeCompare(keyString('entries', b)),
+      );
+    const entryUpserts = (deltas: any[]) => deltas.filter((d) => d.table === 'entries' && d.op === 'upsert');
+
+    async function threeEvents() {
+      const { tournamentRecord } = mocksEngine.generateTournamentRecord({
+        drawProfiles: [
+          { drawSize: 8, eventName: 'A' },
+          { drawSize: 8, eventName: 'B' },
+          { drawSize: 8, eventName: 'C' },
+        ],
+      });
+      const tournamentId = tournamentRecord.tournamentId;
+      const records = { [tournamentId]: tournamentRecord };
+      const flattenDraw = await flattenDrawOf(tournamentRecord);
+      const initial = await buildProjectionDeltas({
+        intents: buildRebuildIntents(tournamentRecord),
+        tournamentRecords: records,
+        flattenDraw,
+      });
+      return { tournamentRecord, tournamentId, records, flattenDraw, initial };
+    }
+
+    it("an event-scoped intent replaces only that event's entries, and a withdrawal leaves no stale row", async () => {
+      const { tournamentRecord, tournamentId, records, flattenDraw, initial } = await threeEvents();
+      const events = defined(tournamentRecord.events);
+      const total = snapshot(applyDeltas(initial), 'entries').length;
+      const b = events[1];
+      // a withdrawal in B: one entry removed, another's status changed
+      const removed = defined(b.entries)[0];
+      b.entries = defined(b.entries).slice(1);
+      defined(b.entries)[0].entryStatus = 'ALTERNATE';
+
+      const deltas = await buildProjectionDeltas({
+        intents: [{ kind: 'entries', tournamentId, eventId: b.eventId }],
+        tournamentRecords: records,
+        flattenDraw,
+      });
+
+      // only B's surviving entries are written, not the whole tournament's
+      expect(entryUpserts(deltas).length).toBe(defined(b.entries).length);
+      expect(entryUpserts(deltas).every((d) => d.row.event_id === b.eventId)).toBe(true);
+      expect(entryUpserts(deltas).length).toBeLessThan(total);
+
+      const entries = snapshot(applyDeltas([...initial, ...deltas]), 'entries');
+      expect(entries).toEqual(castEntriesOf(tournamentRecord));
+      expect(entries.some((r) => r.event_id === b.eventId && r.participant_id === removed.participantId)).toBe(false);
+    });
+
+    it("a participant-scoped intent re-projects only that participant's rows, and converges after a person change", async () => {
+      const { tournamentRecord, tournamentId, records, flattenDraw, initial } = await threeEvents();
+      const entered = defined(defined(tournamentRecord.events)[0].entries)[0].participantId;
+      const participant = defined((tournamentRecord.participants ?? []).find((p: any) => p.participantId === entered));
+      defined(participant.person, 'the entered participant person').personId = 'person-renamed';
+      const rowsOfParticipant = castEntriesOf(tournamentRecord).filter((r) => r.participant_id === entered).length;
+      expect(rowsOfParticipant).toBeGreaterThan(0);
+
+      const deltas = await buildProjectionDeltas({
+        intents: [{ kind: 'participants', tournamentId, participantIds: [entered] }],
+        tournamentRecords: records,
+        flattenDraw,
+      });
+
+      expect(entryUpserts(deltas).length).toBe(rowsOfParticipant);
+      expect(entryUpserts(deltas).every((d) => d.row.participant_id === entered)).toBe(true);
+      expect(snapshot(applyDeltas([...initial, ...deltas]), 'entries')).toEqual(castEntriesOf(tournamentRecord));
+    });
+
+    it("a participant-scoped intent also clears that participant's removed entry (the scope can shrink)", async () => {
+      const { tournamentRecord, tournamentId, records, flattenDraw, initial } = await threeEvents();
+      const a = defined(tournamentRecord.events)[0];
+      const removed = defined(a.entries)[0].participantId;
+      a.entries = defined(a.entries).slice(1);
+
+      const deltas = await buildProjectionDeltas({
+        intents: [{ kind: 'participants', tournamentId, participantIds: [removed] }],
+        tournamentRecords: records,
+        flattenDraw,
+      });
+
+      const entries = snapshot(applyDeltas([...initial, ...deltas]), 'entries');
+      expect(entries).toEqual(castEntriesOf(tournamentRecord));
+      expect(entries.some((r) => r.event_id === a.eventId && r.participant_id === removed)).toBe(false);
+    });
+
+    it('an unscoped intent in the same batch wins: the whole tournament is refreshed once, scoped work skipped', async () => {
+      const { tournamentRecord, tournamentId, records, flattenDraw, initial } = await threeEvents();
+      const events = defined(tournamentRecord.events);
+      const deltas = await buildProjectionDeltas({
+        intents: [
+          { kind: 'entries', tournamentId, eventId: events[0].eventId },
+          { kind: 'participants', tournamentId, participantIds: [defined(events[1].entries)[0].participantId] },
+          { kind: 'entries', tournamentId },
+        ],
+        tournamentRecords: records,
+        flattenDraw,
+      });
+      const whole = castEntriesOf(tournamentRecord);
+      expect(entryUpserts(deltas).length).toBe(whole.length);
+      expect(deltas.filter((d) => d.table === 'entries' && d.op === 'delete')).toHaveLength(1);
+      expect(snapshot(applyDeltas([...initial, ...deltas]), 'entries')).toEqual(whole);
+    });
+  });
+
   it('composite [Unpublish Tournament]: the real TMX three-notice flow darkens every projected surface', async () => {
     // The user-facing operation. TMX's [Unpublish Tournament] button
     // (publishingTab/tournamentControls.ts) has NO single engine method behind it — it

@@ -92,19 +92,49 @@ describe('deltaBuffer recorders', () => {
     expect(buffer.intents.filter((i) => i.kind === 'participants')).toHaveLength(1);
   });
 
-  it('recordEntries records one entries intent per tournament and de-dupes', () => {
+  it('recordEntries records one entries intent per event, de-duped, and an unscoped one for a notice with no event', () => {
     const buffer = createDeltaBuffer(['t-1']);
     recordEntries(buffer, [
       { tournamentId: 't-1', eventId: 'e1' },
+      { tournamentId: 't-1', eventId: 'e1', drawId: 'd1' },
+      { tournamentId: 't-1', eventId: 'e2' },
       { tournamentId: 't-1', drawId: 'd1' },
     ]);
-    expect(buffer.intents.filter((i) => i.kind === 'entries')).toEqual([{ kind: 'entries', tournamentId: 't-1' }]);
+    expect(buffer.intents.filter((i) => i.kind === 'entries')).toEqual([
+      { kind: 'entries', tournamentId: 't-1', eventId: 'e1' },
+      { kind: 'entries', tournamentId: 't-1', eventId: 'e2' },
+      { kind: 'entries', tournamentId: 't-1' },
+    ]);
   });
 
   it('recordEntries falls back to the sole mutation tournamentId when the notice omits it', () => {
     const buffer = createDeltaBuffer(['t-9']);
     recordEntries(buffer, [{ eventId: 'e1' }]); // no tournamentId in payload
-    expect(buffer.intents).toContainEqual({ kind: 'entries', tournamentId: 't-9' });
+    expect(buffer.intents).toContainEqual({ kind: 'entries', tournamentId: 't-9', eventId: 'e1' });
+  });
+
+  it('recordParticipants scopes the entries refresh to the participants the notices name', () => {
+    const buffer = createDeltaBuffer(['t-1']);
+    recordParticipants(buffer, [
+      { tournamentId: 't-1', participants: [{ participantId: 'p2' }, { participantId: 'p1' }] },
+      { tournamentId: 't-1', participants: [{ participantId: 'p3' }] },
+    ]);
+    expect(buffer.intents.filter((i) => i.kind === 'participants')).toEqual([
+      { kind: 'participants', tournamentId: 't-1', participantIds: ['p1', 'p2', 'p3'] },
+    ]);
+  });
+
+  it('recordParticipants falls back to the whole-tournament refresh when any notice cannot be scoped', () => {
+    const buffer = createDeltaBuffer(['t-1', 't-2']);
+    recordParticipants(buffer, [
+      { tournamentId: 't-1', participants: [{ participantId: 'p1' }] },
+      { tournamentId: 't-1' }, // names no participants
+      { tournamentId: 't-2', participants: [{ participantId: 'p9' }, { participantName: 'no id' }] },
+    ]);
+    expect(buffer.intents.filter((i) => i.kind === 'participants')).toEqual([
+      { kind: 'participants', tournamentId: 't-1' },
+      { kind: 'participants', tournamentId: 't-2' },
+    ]);
   });
 
   it('recordEntries is a no-op when the buffer is undefined (feature off)', () => {

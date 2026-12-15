@@ -65,7 +65,9 @@ export interface BuildDeltasArgs {
 interface Grouped {
   flattenDraws: Map<string, { tournamentId: string; drawId: string }>; // key tid::drawId
   touched: Set<string>; // tournamentIds needing a tournaments upsert
-  participants: Set<string>; // tournamentIds needing an entries refresh
+  participants: Set<string>; // tournamentIds needing a WHOLE entries refresh (an unscoped intent)
+  entryEvents: Map<string, Set<string>>; // tournamentId → eventIds whose entry set is replaced
+  entryParticipants: Map<string, Set<string>>; // tournamentId → participantIds whose entry rows are replaced
   events: Set<string>; // tournamentIds needing an events refresh
   draws: Map<string, string>; // drawId → tournamentId (draw + its structures re-project)
   seeds: Map<string, string>; // structureId → tournamentId (seeds re-project per structure)
@@ -84,6 +86,12 @@ interface Grouped {
   participantNames: Map<string, { tournamentId: string; participantId: string; participantName: string | null }>;
 }
 
+function addTo(map: Map<string, Set<string>>, key: string, values: string[]): void {
+  const set = map.get(key) ?? new Set<string>();
+  for (const value of values) set.add(value);
+  map.set(key, set);
+}
+
 function drawKey(tournamentId: string, drawId: string): string {
   return `${tournamentId}::${drawId}`;
 }
@@ -93,6 +101,8 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
     flattenDraws: new Map(),
     touched: new Set(),
     participants: new Set(),
+    entryEvents: new Map(),
+    entryParticipants: new Map(),
     events: new Set(),
     draws: new Map(),
     seeds: new Map(),
@@ -129,13 +139,15 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
         g.touched.add(intent.tournamentId);
         break;
       case 'participants':
-        g.participants.add(intent.tournamentId);
+        if (intent.participantIds?.length) addTo(g.entryParticipants, intent.tournamentId, intent.participantIds);
+        else g.participants.add(intent.tournamentId);
         g.touched.add(intent.tournamentId);
         break;
       case 'entries':
         // Same entries-fact refresh as `participants`, but a pure entry change does
         // not alter the tournaments row, so it does not force a tournaments upsert.
-        g.participants.add(intent.tournamentId);
+        if (intent.eventId) addTo(g.entryEvents, intent.tournamentId, [intent.eventId]);
+        else g.participants.add(intent.tournamentId);
         break;
       case 'events':
         g.events.add(intent.tournamentId);
@@ -407,6 +419,8 @@ function discoveryDeltas(g: Grouped, records: Record<string, any>): ProjectionDe
   const tournamentIds = new Set<string>([
     ...g.touched,
     ...g.participants,
+    ...g.entryEvents.keys(),
+    ...g.entryParticipants.keys(),
     ...g.events,
     ...g.orderOfPlay,
     ...g.participantPublish,
@@ -652,18 +666,43 @@ function schedulingProfileDeltas(g: Grouped): ProjectionDelta[] {
 // lands on the freshly re-inserted rows.
 function entryDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
+  const upsertEntry = (tournamentId: string, row: any) =>
+    deltas.push(
+      upsert(
+        tournamentId,
+        TABLE_ENTRIES,
+        { tournament_id: row.tournament_id, event_id: row.event_id, participant_id: row.participant_id },
+        row,
+        'participants',
+      ),
+    );
+  // An unscoped intent: the whole tournament's entries, as a rebuild does.
   for (const tournamentId of g.participants) {
     deltas.push(del(tournamentId, TABLE_ENTRIES, { tournament_id: tournamentId }, 'participants'));
-    for (const row of entryRows(records?.[tournamentId])) {
+    for (const row of entryRows(records?.[tournamentId])) upsertEntry(tournamentId, row);
+  }
+  // Scoped intents keep the same delete-then-reinsert guarantee within their scope: an event's entry set, and a
+  // participant's rows across events, can each shrink, and the delete clears whatever no longer survives. A
+  // tournament already refreshed whole is skipped; a participant's rows inside a refreshed event are not written twice.
+  const tournamentIds = new Set([...g.entryEvents.keys(), ...g.entryParticipants.keys()]);
+  for (const tournamentId of tournamentIds) {
+    if (g.participants.has(tournamentId)) continue;
+    const rows = entryRows(records?.[tournamentId]);
+    const eventIds = g.entryEvents.get(tournamentId) ?? new Set<string>();
+    for (const eventId of eventIds) {
+      deltas.push(del(tournamentId, TABLE_ENTRIES, { tournament_id: tournamentId, event_id: eventId }, 'participants'));
+      for (const row of rows) if (row.event_id === eventId) upsertEntry(tournamentId, row);
+    }
+    for (const participantId of g.entryParticipants.get(tournamentId) ?? []) {
       deltas.push(
-        upsert(
+        del(
           tournamentId,
           TABLE_ENTRIES,
-          { tournament_id: row.tournament_id, event_id: row.event_id, participant_id: row.participant_id },
-          row,
+          { tournament_id: tournamentId, participant_id: participantId },
           'participants',
         ),
       );
+      for (const row of rows) if (row.participant_id === participantId) upsertEntry(tournamentId, row);
     }
   }
   return deltas;
