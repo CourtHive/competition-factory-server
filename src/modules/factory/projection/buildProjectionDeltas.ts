@@ -119,8 +119,8 @@ function addDrawScope(map: Map<string, DrawScope>, tournamentId: string, drawId:
 }
 
 /**
- * The structure ids a scope covers within a draw: each named structure with the round robin groups nested in it (a
- * group's matchUps carry the group's id). Undefined when the scope is the whole draw, or names every top-level
+ * The structure ids a scope covers within a draw: each named structure, top-level or a nested round robin group, with
+ * the groups nested in it (a group's matchUps carry the group's id). Undefined when the scope is the whole draw, or names every top-level
  * structure, so the caller writes the whole draw.
  */
 function scopedStructureIds(scope: DrawScope, draw: any): Set<string> | undefined {
@@ -133,7 +133,13 @@ function scopedStructureIds(scope: DrawScope, draw: any): Set<string> | undefine
     covered.add(structure.structureId);
     for (const nested of structure.structures ?? []) addWithin(nested);
   };
-  for (const structure of topLevel) if (scope.structureIds.has(structure.structureId)) addWithin(structure);
+  // a named structure at any depth counts: a round robin group owns its own assignments, so its notice names the group
+  const visit = (structure: any) => {
+    if (!structure?.structureId) return;
+    if (scope.structureIds!.has(structure.structureId)) return addWithin(structure);
+    for (const nested of structure.structures ?? []) visit(nested);
+  };
+  for (const structure of topLevel) visit(structure);
   // names that match no structure of the draw are not trusted to scope anything
   return covered.size ? covered : undefined;
 }

@@ -396,6 +396,19 @@ describe('buildProjectionDeltas', () => {
       expect(written).toEqual(['m-rr']);
       expect(flattenDraw).toHaveBeenCalledTimes(1);
     });
+
+    it('a flatten naming one round robin group writes only that group, not its siblings', async () => {
+      const inGroup1 = { ...singlesMatchUp('m-g1', 'd1'), structureId: 'rr-g1' };
+      const inGroup2 = { ...singlesMatchUp('m-g2', 'd1'), structureId: 'rr-g2' };
+      const inMain = { ...singlesMatchUp('m-main', 'd1'), structureId: 's1' };
+      const flattenDraw = vi.fn().mockResolvedValue([inMain, inGroup1, inGroup2]);
+      const deltas = await buildScoped(
+        [{ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1', structureIds: ['rr-g2'] }],
+        flattenDraw,
+      );
+      const written = deltas.filter((d) => d.table === 'match_ups').map((d) => (d.key as any).match_up_id);
+      expect(written).toEqual(['m-g2']);
+    });
   });
 
   it('deleteDraw also deletes the draw row (structures cascade via the draws FK)', async () => {
