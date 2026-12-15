@@ -19,6 +19,7 @@ import asyncGlobalState from '../engines/asyncGlobalState';
 import { defined } from '../../../tests/helpers/defined';
 import { ProjectionIntent } from './projectionTypes';
 import { createDeltaBuffer, withDrawChangeFlattens } from './deltaBuffer';
+import { projectionDrawFootprint, withinDraws } from './projectionFootprint';
 import { deltasFor } from './deltaProducer';
 
 /**
@@ -58,6 +59,10 @@ type CaseResult = {
   unsubscribedTopics: string[];
   intents: Record<string, number>;
   deltas: number; // outbox rows the incremental path wrote
+  // the draws a draw-scoped producer read would load, and whether the deltas built from that reduced record equal the
+  // deltas built from the whole one (undefined when the batch needs the whole record)
+  footprint?: string[];
+  footprintDeltasMatch?: boolean;
   rebuildChanged: string[]; // tables whose rows the mutation changed (rebuild vs baseline): non-vacuity
   divergences: Divergence[];
 };
@@ -174,6 +179,10 @@ async function measure(name: string, generateOptions: any, setup: Step[], measur
   const incrementalDeltas = await deltasFor(res.intents, { tournamentRecord: res.after, updatedAt: '' } as any);
   const rebuilt = applyDeltas(await rebuildOf(res.after));
   const incremental = applyDeltas([...baseline, ...incrementalDeltas]);
+  const footprint = projectionDrawFootprint(res.intents);
+  const footprintDeltas = footprint
+    ? await deltasFor(res.intents, { tournamentRecord: withinDraws(structuredClone(res.after), footprint) } as any)
+    : undefined;
 
   const intents: Record<string, number> = {};
   for (const intent of res.intents) intents[intent.kind] = (intents[intent.kind] ?? 0) + 1;
@@ -184,6 +193,10 @@ async function measure(name: string, generateOptions: any, setup: Step[], measur
     unsubscribedTopics: Object.keys(res.topics).filter((t) => !subscribed.has(t)),
     intents,
     deltas: incrementalDeltas.length,
+    footprint,
+    footprintDeltasMatch: footprintDeltas
+      ? JSON.stringify(jsonbRoundTrip(footprintDeltas)) === JSON.stringify(jsonbRoundTrip(incrementalDeltas))
+      : undefined,
     rebuildChanged: changedTables(applyDeltas(baseline), rebuilt),
     divergences: diffTables(incremental, rebuilt),
   };
@@ -656,6 +669,8 @@ describe('notice completeness: factory notices → CFS intents → incremental r
       // non-vacuity: the mutation must have changed at least one read-model row, or "conformant" proves nothing
       expect(result.rebuildChanged.length > 0).toBe(!NO_ROW_CHANGE.has(c.name));
       expect(signatureOf(result)).toEqual(EXPECTED_DIVERGENCE[c.name] ?? []);
+      // a batch the producer would read draw-scoped must build the same deltas from the reduced record
+      if (result.footprint) expect(result.footprintDeltasMatch).toBe(true);
     });
   }
 });

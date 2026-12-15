@@ -58,6 +58,12 @@ export interface ProjectionSource {
   tournamentRecord: any;
   /** `tournaments.updated_at::text`. Compared IN SQL by the fence; a JS Date would drop the microseconds. */
   updatedAt: string;
+  /**
+   * Set when the record was read draw-scoped (only the draws a batch names, with the shell and participants): the
+   * reader's `parentRevision` (`xmin/epoch(updated_at)`), read in the statement that read the shards. The fence then
+   * compares it instead of `updatedAt`, which the reader returns as a JS Date and so without its microseconds.
+   */
+  revision?: string;
 }
 
 export type FencedEnqueueResult = 'enqueued' | 'changed' | 'missing';
@@ -96,7 +102,7 @@ export interface IProjectionOutboxStorage {
    */
   enqueue(deltas: ProjectionDelta[], options?: { client?: any }): Promise<void>;
   /** Read a record and its row version for projecting outside the tournament lock. Undefined when absent. */
-  readForProjection(tournamentId: string): Promise<ProjectionSource | undefined>;
+  readForProjection(tournamentId: string, options?: { drawIds?: string[] }): Promise<ProjectionSource | undefined>;
   /**
    * Enqueue deltas built from a record read outside the lock, only if that record is still the stored one. In one
    * transaction: `SELECT … FOR SHARE` the tournaments row, compare `updated_at` with `updatedAt` in SQL, insert the
@@ -172,6 +178,8 @@ export interface IProjectionOutboxStorage {
     tournamentId: string;
     upToSeq: string;
     updatedAt: string;
+    /** The source's `revision`, when it was read draw-scoped: the fence compares it instead of `updatedAt`. */
+    revision?: string;
     deltas: ProjectionDelta[];
   }): Promise<FencedEnqueueResult>;
   /**
