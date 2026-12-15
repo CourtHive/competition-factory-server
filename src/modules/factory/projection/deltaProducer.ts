@@ -116,6 +116,8 @@ export async function deltasFor(intents: ProjectionIntent[], source: ProjectionS
         // A draw the stored record no longer holds was deleted after the intent: its rows go with its own delete intent.
         return res?.matchUps ?? [];
       },
+      // The stored record is whole, so a changed matchUp's competitor rows can be written with it.
+      resultRowSets: true,
     });
   });
 }

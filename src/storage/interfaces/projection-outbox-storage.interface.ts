@@ -69,6 +69,8 @@ export interface SnapshotRequest {
   requestedAt: string;
   source?: string;
   attempts: number;
+  /** A document request (076) for these participants only; absent, the whole tournament. */
+  participantIds?: string[];
 }
 
 /**
@@ -132,9 +134,15 @@ export interface IProjectionOutboxStorage {
   recordSnapshotFailure(tournamentId: string, error: string): Promise<void>;
   /**
    * Record, inside the save's tournament lock, that these tournaments' public participant documents need rebuilding
-   * (migration 057). Same coalescing, savepoint and transaction rules as `requestSnapshots`.
+   * (migration 057). Same coalescing, savepoint and transaction rules as `requestSnapshots`. A tournament listed in
+   * `participantIds` asks for those participants' documents only (076); a burst coalesces into the union, and a
+   * tournament without names asks for every document, which absorbs any named request.
    */
-  requestParticipantDocuments(tournamentIds: string[], source: string, options?: { client?: any }): Promise<void>;
+  requestParticipantDocuments(
+    tournamentIds: string[],
+    source: string,
+    options?: { client?: any; participantIds?: Record<string, string[]> },
+  ): Promise<void>;
   /** The oldest pending document requests, at most `limit`; `maxAttempts` as for `pendingSnapshotRequests`. */
   pendingParticipantDocumentRequests(limit: number, maxAttempts?: number): Promise<SnapshotRequest[]>;
   /** The producer's commit for a documents span: the fence, the span, and the deletion of the request it served. */

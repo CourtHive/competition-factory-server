@@ -92,8 +92,11 @@ d('projection-verify (real DB)', () => {
     const matchUpRow = rows.rows.find((r: any) => r.table_name === 'match_ups');
     expect(matchUpRow.op).toBe('upsert');
     expect(matchUpRow.row_data.tournament_id).toBe(tournamentId);
-    const competitorRow = rows.rows.find((r: any) => r.table_name === 'match_up_competitors');
+    // a flatten replaces each matchUp's competitor rows: the delete (no row data) is queued before the upserts
+    const competitorRows = rows.rows.filter((r: any) => r.table_name === 'match_up_competitors');
+    const competitorRow = competitorRows.find((r: any) => r.op === 'upsert');
     expect(competitorRow.row_data.side_number).toBeGreaterThanOrEqual(1);
+    expect(competitorRows.findIndex((r: any) => r.op === 'delete')).toBeLessThan(competitorRows.indexOf(competitorRow));
 
     console.log(
       `[verify] flatten produced ${flatMatchUps.length} matchUps → ${deltas.length} deltas ` +

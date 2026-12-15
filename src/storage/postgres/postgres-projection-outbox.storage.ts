@@ -99,9 +99,31 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
   async requestParticipantDocuments(
     tournamentIds: string[],
     source: string,
-    options?: { client?: PoolClient },
+    options?: { client?: PoolClient; participantIds?: Record<string, string[]> },
   ): Promise<void> {
-    await this.request(REQUEST_TABLES.documents, tournamentIds, source, options);
+    const ids = [...new Set(tournamentIds)].filter(Boolean);
+    if (!ids.length) return;
+    // A tournament with named participants (076) asks for those documents; one without asks for them all (NULL). The
+    // union of a burst's names coalesces, and a whole-tournament request, pending or arriving, absorbs a named one.
+    const entries = ids.map((tournamentId) => {
+      const named = options?.participantIds?.[tournamentId];
+      return { tournamentId, participantIds: named?.length ? [...new Set(named)] : null };
+    });
+    await this.withRequestClient(REQUEST_TABLES.documents, options, (client) =>
+      client.query(
+        `INSERT INTO ${REQUEST_TABLES.documents} AS pending (tournament_id, source, participant_ids)
+         SELECT entry->>'tournamentId', $2,
+                CASE WHEN jsonb_typeof(entry->'participantIds') = 'array'
+                     THEN ARRAY(SELECT jsonb_array_elements_text(entry->'participantIds')) END
+           FROM jsonb_array_elements($1::jsonb) AS entry
+         ON CONFLICT (tournament_id) DO UPDATE SET
+           requested_at = NOW(), source = EXCLUDED.source, attempts = 0, last_error = NULL,
+           participant_ids = CASE
+             WHEN pending.participant_ids IS NULL OR EXCLUDED.participant_ids IS NULL THEN NULL
+             ELSE ARRAY(SELECT DISTINCT unnest(pending.participant_ids || EXCLUDED.participant_ids)) END`,
+        [JSON.stringify(entries), source],
+      ),
+    );
   }
 
   async pendingParticipantDocumentRequests(limit: number, maxAttempts?: number): Promise<SnapshotRequest[]> {
@@ -234,14 +256,22 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
   ): Promise<void> {
     const ids = [...new Set(tournamentIds)].filter(Boolean);
     if (!ids.length) return;
-    const request = (client: Pool | PoolClient) =>
+    await this.withRequestClient(table, options, (client) =>
       client.query(
         `INSERT INTO ${table} (tournament_id, source)
          SELECT unnest($1::text[]), $2
          ON CONFLICT (tournament_id) DO UPDATE SET
            requested_at = NOW(), source = EXCLUDED.source, attempts = 0, last_error = NULL`,
         [ids, source],
-      );
+      ),
+    );
+  }
+
+  private async withRequestClient(
+    table: RequestTable,
+    options: { client?: PoolClient } | undefined,
+    request: (client: Pool | PoolClient) => Promise<unknown>,
+  ): Promise<void> {
     if (options?.client) {
       await request(options.client);
       return;
@@ -260,8 +290,10 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
   // last_error), and must not occupy the batch, or `limit` of them starve every fresh request behind them.
   private async pending(table: RequestTable, limit: number, maxAttempts?: number): Promise<SnapshotRequest[]> {
     const eligible = maxAttempts === undefined ? '' : 'WHERE attempts < $2';
+    // only document requests name participants (076)
+    const scope = table === REQUEST_TABLES.documents ? ', participant_ids' : '';
     const result = await this.pool.query(
-      `SELECT tournament_id, requested_at::text AS requested_at, source, attempts
+      `SELECT tournament_id, requested_at::text AS requested_at, source, attempts${scope}
          FROM ${table} ${eligible} ORDER BY requested_at ASC LIMIT $1`,
       maxAttempts === undefined ? [limit] : [limit, maxAttempts],
     );
@@ -270,6 +302,7 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
       requestedAt: row.requested_at,
       source: row.source ?? undefined,
       attempts: Number(row.attempts),
+      ...(Array.isArray(row.participant_ids) ? { participantIds: row.participant_ids } : {}),
     }));
   }
 

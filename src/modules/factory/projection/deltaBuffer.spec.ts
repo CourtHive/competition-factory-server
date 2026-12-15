@@ -16,6 +16,7 @@ import {
   recordParticipants,
   recordPersonClaims,
   recordPositionAssignments,
+  withDrawChangeFlattens,
 } from './deltaBuffer';
 
 describe('deltaBuffer recorders', () => {
@@ -52,9 +53,20 @@ describe('deltaBuffer recorders', () => {
     expect(buffer.intents).toHaveLength(0);
   });
 
-  it('recordPositionAssignments records a flatten for the affected draw', () => {
+  it('recordPositionAssignments scopes the flatten to the structure that owns the assignments', () => {
     const buffer = createDeltaBuffer(['t-1']);
     recordPositionAssignments(buffer, [{ tournamentId: 't-1', drawId: 'd1', structureId: 's1' }]);
+    expect(buffer.intents).toContainEqual({
+      kind: 'flattenDraw',
+      tournamentId: 't-1',
+      drawId: 'd1',
+      structureIds: ['s1'],
+    });
+  });
+
+  it('recordPositionAssignments flattens the whole draw when the notice names no structure', () => {
+    const buffer = createDeltaBuffer(['t-1']);
+    recordPositionAssignments(buffer, [{ tournamentId: 't-1', drawId: 'd1' }]);
     expect(buffer.intents).toContainEqual({ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1' });
   });
 
@@ -92,19 +104,49 @@ describe('deltaBuffer recorders', () => {
     expect(buffer.intents.filter((i) => i.kind === 'participants')).toHaveLength(1);
   });
 
-  it('recordEntries records one entries intent per tournament and de-dupes', () => {
+  it('recordEntries records one entries intent per event, de-duped, and an unscoped one for a notice with no event', () => {
     const buffer = createDeltaBuffer(['t-1']);
     recordEntries(buffer, [
       { tournamentId: 't-1', eventId: 'e1' },
+      { tournamentId: 't-1', eventId: 'e1', drawId: 'd1' },
+      { tournamentId: 't-1', eventId: 'e2' },
       { tournamentId: 't-1', drawId: 'd1' },
     ]);
-    expect(buffer.intents.filter((i) => i.kind === 'entries')).toEqual([{ kind: 'entries', tournamentId: 't-1' }]);
+    expect(buffer.intents.filter((i) => i.kind === 'entries')).toEqual([
+      { kind: 'entries', tournamentId: 't-1', eventId: 'e1' },
+      { kind: 'entries', tournamentId: 't-1', eventId: 'e2' },
+      { kind: 'entries', tournamentId: 't-1' },
+    ]);
   });
 
   it('recordEntries falls back to the sole mutation tournamentId when the notice omits it', () => {
     const buffer = createDeltaBuffer(['t-9']);
     recordEntries(buffer, [{ eventId: 'e1' }]); // no tournamentId in payload
-    expect(buffer.intents).toContainEqual({ kind: 'entries', tournamentId: 't-9' });
+    expect(buffer.intents).toContainEqual({ kind: 'entries', tournamentId: 't-9', eventId: 'e1' });
+  });
+
+  it('recordParticipants scopes the entries refresh to the participants the notices name', () => {
+    const buffer = createDeltaBuffer(['t-1']);
+    recordParticipants(buffer, [
+      { tournamentId: 't-1', participants: [{ participantId: 'p2' }, { participantId: 'p1' }] },
+      { tournamentId: 't-1', participants: [{ participantId: 'p3' }] },
+    ]);
+    expect(buffer.intents.filter((i) => i.kind === 'participants')).toEqual([
+      { kind: 'participants', tournamentId: 't-1', participantIds: ['p1', 'p2', 'p3'] },
+    ]);
+  });
+
+  it('recordParticipants falls back to the whole-tournament refresh when any notice cannot be scoped', () => {
+    const buffer = createDeltaBuffer(['t-1', 't-2']);
+    recordParticipants(buffer, [
+      { tournamentId: 't-1', participants: [{ participantId: 'p1' }] },
+      { tournamentId: 't-1' }, // names no participants
+      { tournamentId: 't-2', participants: [{ participantId: 'p9' }, { participantName: 'no id' }] },
+    ]);
+    expect(buffer.intents.filter((i) => i.kind === 'participants')).toEqual([
+      { kind: 'participants', tournamentId: 't-1' },
+      { kind: 'participants', tournamentId: 't-2' },
+    ]);
   });
 
   it('recordEntries is a no-op when the buffer is undefined (feature off)', () => {
@@ -138,6 +180,71 @@ describe('deltaBuffer recorders', () => {
     recordDraw(buffer, [{ drawDefinition: { drawId: 'd1' } }]); // payload omits tournamentId
     expect(buffer.intents).toContainEqual({ kind: 'draw', tournamentId: 't-1', drawId: 'd1' });
     expect(() => recordDraw(undefined, [{ drawDefinition: { drawId: 'd1' } }])).not.toThrow();
+  });
+
+  it('recordDraw scoped carries the structures a draw notice lists; a notice listing none stays unscoped', () => {
+    const buffer = createDeltaBuffer(['t-1']);
+    const scoped = { scoped: true };
+    recordDraw(buffer, [{ drawDefinition: { drawId: 'd1' }, structureIds: ['s2', 's1', 's2'] }], scoped);
+    recordDraw(buffer, [{ drawDefinition: { drawId: 'd2' }, structureIds: [] }], scoped);
+    recordDraw(buffer, [{ drawDefinition: { drawId: 'd3' }, structureIds: ['s1', null] }], scoped);
+    // a new draw (ADD_DRAW_DEFINITION) is never scoped, whatever its payload lists
+    recordDraw(buffer, [{ drawDefinition: { drawId: 'd4' }, structureIds: ['s1'] }]);
+    expect(buffer.intents).toEqual([
+      { kind: 'draw', tournamentId: 't-1', drawId: 'd1', structureIds: ['s1', 's2'] },
+      { kind: 'draw', tournamentId: 't-1', drawId: 'd2' },
+      { kind: 'draw', tournamentId: 't-1', drawId: 'd3' },
+      { kind: 'draw', tournamentId: 't-1', drawId: 'd4' },
+    ]);
+  });
+
+  describe('withDrawChangeFlattens: the per-request decision', () => {
+    const drawIntent = (drawId: string, structureIds?: string[]): any =>
+      structureIds
+        ? { kind: 'draw', tournamentId: 't-1', drawId, structureIds }
+        : { kind: 'draw', tournamentId: 't-1', drawId };
+
+    it('flattens a draw changed with no matchUp notice, limited to the structures its notices named', () => {
+      const intents = [drawIntent('d1', ['s2']), drawIntent('d1', ['s1'])];
+      expect(withDrawChangeFlattens(intents)).toEqual([
+        ...intents,
+        { kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1', structureIds: ['s1', 's2'] },
+      ]);
+    });
+
+    it('flattens the whole draw once any of its notices named no structure', () => {
+      const flattens = withDrawChangeFlattens([drawIntent('d1', ['s1']), drawIntent('d1')]).filter(
+        (intent) => intent.kind === 'flattenDraw',
+      );
+      expect(flattens).toEqual([{ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1' }]);
+    });
+
+    it('adds nothing for a draw whose matchUps the request already writes', () => {
+      const scored: any[] = [
+        drawIntent('d1', ['s1']),
+        { kind: 'matchUpResult', tournamentId: 't-1', matchUp: { matchUpId: 'm1' }, drawId: 'd1' },
+      ];
+      expect(withDrawChangeFlattens(scored)).toBe(scored);
+      const positioned: any[] = [drawIntent('d1'), { kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1' }];
+      expect(withDrawChangeFlattens(positioned)).toBe(positioned);
+      const policies: any[] = [drawIntent('d1'), { kind: 'flattenTournamentDraws', tournamentId: 't-1' }];
+      expect(withDrawChangeFlattens(policies)).toBe(policies);
+    });
+
+    it('a result in another draw, or one that names no draw, does not cover the changed draw', () => {
+      const intents: any[] = [
+        drawIntent('d1', ['s1']),
+        { kind: 'matchUpResult', tournamentId: 't-1', matchUp: { matchUpId: 'm9' }, drawId: 'd2' },
+        { kind: 'matchUpResult', tournamentId: 't-1', matchUp: { matchUpId: 'm8' } },
+      ];
+      const flattened = withDrawChangeFlattens(intents);
+      expect(flattened[flattened.length - 1]).toEqual({
+        kind: 'flattenDraw',
+        tournamentId: 't-1',
+        drawId: 'd1',
+        structureIds: ['s1'],
+      });
+    });
   });
 
   it('recordOrderOfPlay records one orderOfPlay intent per tournament (deduped)', () => {

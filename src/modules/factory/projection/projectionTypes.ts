@@ -5,9 +5,13 @@
  * these into concrete row deltas against the mutation's final state.
  */
 export type ProjectionIntent =
-  | { kind: 'flattenDraw'; tournamentId: string; drawId: string }
-  | { kind: 'matchUpResult'; tournamentId: string; matchUp: any }
+  // With `structureIds`, only the matchUps of those structures (and the round robin groups inside them) are written.
+  | { kind: 'flattenDraw'; tournamentId: string; drawId: string; structureIds?: string[] }
+  // drawId (from the notice) lets the producer write the matchUp's full row set from the hydrated draw
+  | { kind: 'matchUpResult'; tournamentId: string; matchUp: any; drawId?: string }
   | { kind: 'republishEvent'; tournamentId: string; eventId: string }
+  // Tournament-level policies changed (a round-naming policy renames rounds in every draw): re-flatten every draw.
+  | { kind: 'flattenTournamentDraws'; tournamentId: string }
   | { kind: 'claimPerson'; tournamentId: string; participantId: string; personId: string }
   // A rename fans out to every competitor row carrying that participant's name.
   // `match_up_competitors.participant_name` is otherwise written ONLY by the
@@ -15,10 +19,16 @@ export type ProjectionIntent =
   // model until something unrelated re-flattens their draw.
   | { kind: 'participantName'; tournamentId: string; participantId: string; participantName: string | null }
   | { kind: 'touchTournament'; tournamentId: string }
-  | { kind: 'participants'; tournamentId: string }
-  | { kind: 'entries'; tournamentId: string }
+  // Entries refresh scope. With `participantIds`, only those participants' entry rows are re-projected (a participant
+  // change moves only their person/team columns); with `eventId`, only that event's entry set is replaced. Without
+  // either (a notice that did not name them, a rebuild, an intent recorded before the scope existed) the whole
+  // tournament's entries are replaced, as before.
+  | { kind: 'participants'; tournamentId: string; participantIds?: string[] }
+  | { kind: 'entries'; tournamentId: string; eventId?: string }
   | { kind: 'events'; tournamentId: string }
-  | { kind: 'draw'; tournamentId: string; drawId: string }
+  // With `structureIds` (the structures a MODIFY_DRAW_DEFINITION notice lists as changed), only those structures' rows
+  // are written; without it, or when it lists every structure of the draw, the draw's structure rows are replaced.
+  | { kind: 'draw'; tournamentId: string; drawId: string; structureIds?: string[] }
   | { kind: 'seeds'; tournamentId: string; structureId: string }
   | { kind: 'orderOfPlay'; tournamentId: string }
   | { kind: 'schedulingProfile'; tournamentId: string; schedulingProfile: any[] }

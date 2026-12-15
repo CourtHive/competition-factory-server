@@ -53,6 +53,8 @@ describe('buildProjectionDeltas', () => {
       'upsert:tournaments',
       'upsert:tournament_discovery',
       'upsert:match_ups',
+      // a flatten replaces each matchUp's competitor rows, so a side that emptied leaves none
+      'delete:match_up_competitors',
       'upsert:match_up_competitors',
       'upsert:match_up_competitors',
     ]);
@@ -323,6 +325,92 @@ describe('buildProjectionDeltas', () => {
     );
   });
 
+  describe('scoped to the structures a draw notice named', () => {
+    const records = {
+      't-1': {
+        ...RECORD,
+        events: [
+          {
+            eventId: 'e1',
+            drawDefinitions: [
+              {
+                drawId: 'd1',
+                drawName: 'Main',
+                structures: [
+                  { structureId: 's1', stage: 'MAIN', matchUps: [] },
+                  {
+                    structureId: 'rr',
+                    stage: 'CONSOLATION',
+                    structures: [
+                      { structureId: 'rr-g1', matchUps: [] },
+                      { structureId: 'rr-g2', matchUps: [] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const buildScoped = (intents: ProjectionIntent[], flattenDraw: any = vi.fn().mockResolvedValue([])) =>
+      buildProjectionDeltas({ intents, tournamentRecords: records, flattenDraw });
+
+    it('upserts only the named structure and its groups, and deletes no structure rows', async () => {
+      const deltas = await buildScoped([{ kind: 'draw', tournamentId: 't-1', drawId: 'd1', structureIds: ['rr'] }]);
+      const structOps = deltas.filter((d) => d.table === 'structures');
+      expect(structOps.map((d) => `${d.op}:${(d.key as any).structure_id}`)).toEqual([
+        'upsert:rr',
+        'upsert:rr-g1',
+        'upsert:rr-g2',
+      ]);
+      expect(deltas.filter((d) => d.table === 'draws').map((d) => d.op)).toEqual(['upsert']);
+    });
+
+    it("naming every structure, or none that exists, replaces the draw's structure rows", async () => {
+      for (const structureIds of [['s1', 'rr'], ['gone']]) {
+        const deltas = await buildScoped([{ kind: 'draw', tournamentId: 't-1', drawId: 'd1', structureIds }]);
+        const structOps = deltas.filter((d) => d.table === 'structures');
+        expect(structOps[0]).toMatchObject({ op: 'delete', key: { tournament_id: 't-1', draw_id: 'd1' } });
+        expect(structOps.slice(1).map((d) => (d.key as any).structure_id)).toEqual(['s1', 'rr', 'rr-g1', 'rr-g2']);
+      }
+    });
+
+    it('an unscoped draw intent for the same draw widens a scoped one to the whole draw', async () => {
+      const deltas = await buildScoped([
+        { kind: 'draw', tournamentId: 't-1', drawId: 'd1', structureIds: ['rr'] },
+        { kind: 'draw', tournamentId: 't-1', drawId: 'd1' },
+      ]);
+      expect(deltas.filter((d) => d.table === 'structures' && d.op === 'delete')).toHaveLength(1);
+    });
+
+    it("a scoped flatten writes only the matchUps of the named structures, a group's through its container", async () => {
+      const inGroup = { ...singlesMatchUp('m-rr', 'd1'), structureId: 'rr-g2' };
+      const inMain = { ...singlesMatchUp('m-main', 'd1'), structureId: 's1' };
+      const flattenDraw = vi.fn().mockResolvedValue([inMain, inGroup]);
+      const deltas = await buildScoped(
+        [{ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1', structureIds: ['rr'] }],
+        flattenDraw,
+      );
+      const written = deltas.filter((d) => d.table === 'match_ups').map((d) => (d.key as any).match_up_id);
+      expect(written).toEqual(['m-rr']);
+      expect(flattenDraw).toHaveBeenCalledTimes(1);
+    });
+
+    it('a flatten naming one round robin group writes only that group, not its siblings', async () => {
+      const inGroup1 = { ...singlesMatchUp('m-g1', 'd1'), structureId: 'rr-g1' };
+      const inGroup2 = { ...singlesMatchUp('m-g2', 'd1'), structureId: 'rr-g2' };
+      const inMain = { ...singlesMatchUp('m-main', 'd1'), structureId: 's1' };
+      const flattenDraw = vi.fn().mockResolvedValue([inMain, inGroup1, inGroup2]);
+      const deltas = await buildScoped(
+        [{ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1', structureIds: ['rr-g2'] }],
+        flattenDraw,
+      );
+      const written = deltas.filter((d) => d.table === 'match_ups').map((d) => (d.key as any).match_up_id);
+      expect(written).toEqual(['m-g2']);
+    });
+  });
+
   it('deleteDraw also deletes the draw row (structures cascade via the draws FK)', async () => {
     const deltas = await build([{ kind: 'deleteDraw', tournamentId: 't-1', drawId: 'd1' }]);
     expect(deltas).toContainEqual({
@@ -432,8 +520,17 @@ describe('buildProjectionDeltas', () => {
       ],
       flattenDraw,
     );
-    expect(deltas.some((d) => d.op === 'delete' && d.key?.match_up_id === 'm1')).toBe(false);
+    // the matchUp ROW survives; its competitor rows are replaced (deleted, then written again) by the flatten
+    expect(deltas.some((d) => d.op === 'delete' && d.table === 'match_ups' && d.key?.match_up_id === 'm1')).toBe(false);
     expect(deltas.some((d) => d.op === 'upsert' && d.table === 'match_ups' && d.key?.match_up_id === 'm1')).toBe(true);
+    const competitorDelete = deltas.findIndex(
+      (d) => d.op === 'delete' && d.table === 'match_up_competitors' && d.key?.match_up_id === 'm1',
+    );
+    const competitorUpsert = deltas.findIndex(
+      (d) => d.op === 'upsert' && d.table === 'match_up_competitors' && d.key?.match_up_id === 'm1',
+    );
+    expect(competitorDelete).toBeGreaterThanOrEqual(0);
+    expect(competitorDelete).toBeLessThan(competitorUpsert);
   });
 
   it('deleteMatchUps still deletes a matchUp that was NOT rebuilt this cycle', async () => {

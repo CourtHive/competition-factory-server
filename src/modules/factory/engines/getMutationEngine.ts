@@ -25,6 +25,7 @@ import {
   recordPositionAssignments,
   recordRepublishEvent,
   recordSeeds,
+  recordTournamentPolicies,
   recordTouchTournament,
   recordVenue,
 } from '../projection/deltaBuffer';
@@ -407,6 +408,9 @@ export const subscriptionHandlers = {
 
     for (const [tournamentId, tournamentUpdate] of Object.entries(tournamentUpdates)) {
       recordTouchTournament(requestDeltaBuffer(), tournamentId);
+      // The notice carries only the attributes that changed: `appliedPolicies` means tournament policies did, and a
+      // round-naming policy renames rounds in every draw (notice-completeness.spec.ts).
+      if ((tournamentUpdate as any)?.appliedPolicies) recordTournamentPolicies(requestDeltaBuffer(), tournamentId);
       const { parentOrganisation, ...updates } = tournamentUpdate as any;
       const providerId = parentOrganisation?.organisationId;
       if (providerId) {
@@ -436,7 +440,7 @@ export const subscriptionHandlers = {
     for (const item of params ?? []) evictDrawData(item?.tournamentId, item?.drawDefinition?.drawId ?? item?.drawId); // draw + structures rows
   },
   [topicConstants.MODIFY_DRAW_DEFINITION]: (params) => {
-    recordDraw(requestDeltaBuffer(), params);
+    recordDraw(requestDeltaBuffer(), params, { scoped: true });
     // `modifyDrawNotice` carries eventId, and fires alongside every MODIFY_MATCHUP that has a
     // drawDefinition — so this is where a SCORE gets its per-event eviction. MODIFY_MATCHUP does not
     // carry an eventId of its own on every path, so evicting here keeps the score path precise.
@@ -449,6 +453,9 @@ export const subscriptionHandlers = {
       // of the structures a call changed, and a change it alone announces (a rename, a format, an
       // attached or reset structure) has no other notice to evict `gsd|` for it. A draw that arrives
       // without its structures cannot be attributed, so `gsd|` is not spared at all.
+      // Not narrowed to the notice's `structureIds` (the read model's structure rows are): a `gsd|` payload
+      // carries the draw's `drawInfo` (updatedAt, drawActive, drawCompleted, participantPlacements,
+      // drawPublished) beside its one structure, so any change to the draw changes every structure's payload.
       // A round robin's groups are structures inside its container, and are read by their own ids.
       const structures = item?.drawDefinition?.structures;
       if (!structures?.length) evictStructureData(item?.tournamentId, undefined);

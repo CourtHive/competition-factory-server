@@ -128,7 +128,7 @@ pushes an intent, and `buildProjectionDeltas.ts` turns grouped intents into row 
     <tr><td><code>MODIFY_DRAW_DEFINITION</code></td><td><code>recordDraw</code> → <code>draw</code></td><td><code>draws</code>, <code>structures</code> (del-by-draw + reinsert)</td></tr>
     <tr><td><code>ADD_MATCHUPS</code></td><td><code>recordAddMatchUps</code> → <code>flattenDraw</code>, <code>touchTournament</code></td><td><code>match_ups</code>, <code>match_up_competitors</code>, <code>tournaments</code></td></tr>
     <tr><td><code>MODIFY_MATCHUP</code></td><td><code>recordMatchUpResult</code> → <code>matchUpResult</code></td><td><code>match_ups</code> (slim result row, no flatten)</td></tr>
-    <tr><td><code>MODIFY_POSITION_ASSIGNMENTS</code></td><td><code>recordPositionAssignments</code> → <code>flattenDraw</code></td><td><code>match_ups</code>, <code>match_up_competitors</code></td></tr>
+    <tr><td><code>MODIFY_POSITION_ASSIGNMENTS</code></td><td><code>recordPositionAssignments</code> → <code>flattenDraw</code>, scoped to the structure (or round robin group) named by the notice</td><td><code>match_ups</code>, <code>match_up_competitors</code></td></tr>
     <tr><td><code>DELETED_MATCHUP_IDS</code></td><td><code>recordDeleteMatchUps</code> → <code>deleteMatchUps</code></td><td><code>match_ups</code> (delete-by-id, competitors cascade)</td></tr>
     <tr><td><code>DELETED_DRAW_IDS</code></td><td><code>recordDeleteDraw</code> → <code>deleteDraw</code></td><td><code>match_ups</code>, <code>seeds</code>, <code>draws</code> (structures cascade)</td></tr>
     <tr><td><code>MODIFY_SEED_ASSIGNMENTS</code></td><td><code>recordSeeds</code> → <code>seeds</code></td><td><code>seeds</code> (del-by-structure + reinsert)</td></tr>

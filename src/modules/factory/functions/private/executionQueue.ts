@@ -16,7 +16,7 @@ import {
   partialShardMutationsEnabled,
   recordPartialSaveEvidence,
 } from '../../helpers/executionQueuePartial';
-import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
+import { documentRequests } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
 import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
@@ -31,7 +31,7 @@ import { refusedTestDataMethods } from '../../helpers/testDataMethods';
 import { withoutReportedNoOps } from './presenceNoOps';
 import { getMutationEngine } from '../../engines/getMutationEngine';
 import { withTournamentLock } from 'src/services/tournamentMutex';
-import { createDeltaBuffer } from '../../projection/deltaBuffer';
+import { createDeltaBuffer, withDrawChangeFlattens } from '../../projection/deltaBuffer';
 import { drawIntegrityMode } from '../../helpers/drawIntegrity';
 import { warmEventDataCache } from './warmEventDataCache';
 import { newWriteScope } from '../../helpers/writeScope';
@@ -85,10 +85,11 @@ export async function executionQueue(
     const noticeTopics = new Set<string>();
     // Collect cache keys to clear AFTER save to avoid race condition
     // where an HTTP read repopulates the cache with stale data between
-    // cache-clear (during mutation) and save (after mutation).
-    const cacheKeysToDelete: string[] = [];
+    // cache-clear (during mutation) and save (after mutation). A Set: one score raises several notices that each
+    // evict the same tournament- and draw-level keys, and one DEL per key is all the flush needs.
+    const cacheKeysToDelete = new Set<string>();
     const deferredClearCache = {
-      del: (key: string) => cacheKeysToDelete.push(key),
+      del: (key: string) => cacheKeysToDelete.add(key),
       set: services?.cacheManager?.set?.bind(services.cacheManager),
     };
 
@@ -294,7 +295,8 @@ export async function executionQueue(
             // (RECOVERY-004, Mentat/planning/RECOVERY_004_MISSED_ENQUEUE_REPAIR.md).
             if (deltaBuffer && projectionOutbox && innerResult.success)
               await flushProjection({
-                intents: deltaBuffer.intents,
+                // the per-request decision: a draw changed without a matchUp notice is flattened here
+                intents: withDrawChangeFlattens(deltaBuffer.intents),
                 projectionOutbox,
                 mutatedTournamentRecords,
                 partial: !!partial,
@@ -641,13 +643,17 @@ async function flushProjection(args: {
   if (deltaMode() === 'deferred') await requestDeferredDeltas(args);
   else await enqueueInlineDeltas(args);
 
-  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, inside the lock and the
-  // command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
+  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, naming the participants
+  // whose documents changed (076), inside the lock and the command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
   // participant or policy change requests one, so scoring adds nothing here. Fail-soft.
   const { intents, projectionOutbox, tournamentIds, methods } = args;
   try {
-    const stale = documentRequestTournamentIds({ intents, methods, tournamentIds });
-    if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
+    const stale = documentRequests({ intents, methods, tournamentIds });
+    if (stale.tournamentIds.length) {
+      await projectionOutbox.requestParticipantDocuments(stale.tournamentIds, 'mutation', {
+        participantIds: stale.participantIds,
+      });
+    }
   } catch (err: any) {
     Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
     // a snapshot span rebuilds every read-model row of the tournament, documents' sources included

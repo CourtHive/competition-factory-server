@@ -136,7 +136,10 @@ it("requests the tournament's public participant documents when a participant ch
   );
 
   expect(result.success).toBe(true);
-  expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+  // the request names the participant the notice named, so only that document is rebuilt
+  expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation', {
+    participantIds: { [tournamentId]: [participant.participantId] },
+  });
 });
 
 describe('PROJECTION_DELTA_MODE=deferred', () => {
@@ -206,7 +209,9 @@ describe('PROJECTION_DELTA_MODE=deferred', () => {
     );
     expect(result.success).toBe(true);
     expect(projectionOutbox.requestDeltas).toHaveBeenCalledTimes(1);
-    expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+    expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation', {
+      participantIds: { [tournamentId]: [participant.participantId] },
+    });
   });
 
   it('requests a snapshot repair when the intents cannot be recorded', async () => {
@@ -223,4 +228,32 @@ describe('PROJECTION_DELTA_MODE=deferred', () => {
     expect(result.success).toBe(true);
     expect(projectionOutbox.requestSnapshots).toHaveBeenCalledWith([tournamentId], 'delta_request_failed');
   });
+});
+
+it('sends one DEL per cache key after a score, however many notices evicted it', async () => {
+  const cacheManager = { del: vi.fn(async () => undefined), set: vi.fn(async () => undefined) };
+  const drawDefinition = defined(template.events?.[0]?.drawDefinitions?.[0]);
+  const structure: any = defined(drawDefinition.structures?.[0]);
+  const matchUp = defined(defined(structure.matchUps as any[]).find((m: any) => m.roundNumber === 1));
+  const { outcome } = mocksEngine.generateOutcomeFromScoreString({ scoreString: '6-1 6-1', winningSide: 1 });
+
+  const result: any = await run(
+    {
+      tournamentIds: [tournamentId],
+      methods: [
+        {
+          method: 'setMatchUpStatus',
+          params: { drawId: drawDefinition.drawId, matchUpId: matchUp.matchUpId, outcome },
+        },
+      ],
+    },
+    storage(),
+    { cacheManager },
+  );
+
+  expect(result.success).toBe(true);
+  const keys = cacheManager.del.mock.calls.map((call: any[]) => call[0]);
+  expect(keys).toContain(`gti|${tournamentId}`);
+  expect(keys).toContain(`gdd|${tournamentId}|${drawDefinition.drawId}`);
+  expect(keys.length).toBe(new Set(keys).size);
 });

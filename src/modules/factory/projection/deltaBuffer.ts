@@ -55,30 +55,70 @@ export function recordAddDraw(buffer: DeltaBuffer | undefined, params: any[]): v
   }
 }
 
-/** MODIFY_POSITION_ASSIGNMENTS: `{ positionAssignments, tournamentId, drawId, … }`.
- *  Position changes alter WHO is in each matchUp → re-flatten the draw. */
+/** MODIFY_POSITION_ASSIGNMENTS: `{ positionAssignments, tournamentId, drawId, structureId, … }`.
+ *  Position changes alter WHO is in each matchUp of the structure that owns the assignments (a round robin group owns
+ *  its own), so the flatten is scoped to it. A structure the change feeds raises its own notice. Without a
+ *  structureId the whole draw is re-flattened. */
 export function recordPositionAssignments(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     if (!tournamentId || !item?.drawId) continue;
-    push(buffer, { kind: 'flattenDraw', tournamentId, drawId: item.drawId });
+    const structureIds = namedStructureIds(item?.structureId ? [item.structureId] : undefined);
+    push(
+      buffer,
+      structureIds
+        ? { kind: 'flattenDraw', tournamentId, drawId: item.drawId, structureIds }
+        : { kind: 'flattenDraw', tournamentId, drawId: item.drawId },
+    );
   }
 }
 
 // ── MODIFY_MATCHUP → slim result row update (no flatten) ─────────────────────
+
+/**
+ * The fields of a notice's matchUp that its result row reads (`readModel.matchUpResultRow`): status, winning side, the
+ * two score strings, the schedule's date and venue, and the progression edges. The intent is stored as JSONB in
+ * deferred mode, and the notice carries the whole stored matchUp (sides, time items, a TEAM dual's tieMatchUps), none
+ * of which the row reads: the full row set is built from the hydrated draw instead.
+ */
+export function resultFieldsOf(matchUp: any): any {
+  const { matchUpId, matchUpStatus, winningSide, winnerMatchUpId, loserMatchUpId, scheduledDate, venueId } = matchUp;
+  const slim: any = { matchUpId, matchUpStatus, winningSide, winnerMatchUpId, loserMatchUpId, scheduledDate, venueId };
+  if (matchUp.score) {
+    slim.score = { scoreStringSide1: matchUp.score.scoreStringSide1, scoreStringSide2: matchUp.score.scoreStringSide2 };
+  }
+  if (matchUp.schedule) {
+    const { scheduledDate: date, scheduledTime, venueId: scheduledVenueId } = matchUp.schedule;
+    slim.schedule = { scheduledDate: date, scheduledTime, venueId: scheduledVenueId };
+  }
+  return slim;
+}
 
 /** MODIFY_MATCHUP: `{ matchUp, tournamentId, context }`. Record the slim
  *  result — status / winning_side / score — straight from the notice. */
 export function recordMatchUpResult(buffer: DeltaBuffer | undefined, item: any): void {
   if (!buffer) return;
   const tournamentId = tidOf(buffer, item?.tournamentId);
-  const matchUp = item?.matchUp;
+  const matchUp = item?.matchUp?.matchUpId ? resultFieldsOf(item.matchUp) : undefined;
   if (!tournamentId || !matchUp?.matchUpId) return;
-  push(buffer, { kind: 'matchUpResult', tournamentId, matchUp });
+  const drawId: string | undefined = item?.drawId || undefined;
+  push(
+    buffer,
+    drawId
+      ? { kind: 'matchUpResult', tournamentId, matchUp, drawId }
+      : { kind: 'matchUpResult', tournamentId, matchUp },
+  );
 }
 
 // ── tournament detail / participants / publish ──────────────────────────────
+
+/** MODIFY_TOURNAMENT_DETAIL carrying `appliedPolicies`: tournament policies changed, so every draw is re-flattened. */
+export function recordTournamentPolicies(buffer: DeltaBuffer | undefined, tournamentId: string | undefined): void {
+  if (!buffer) return;
+  const tid = tidOf(buffer, tournamentId);
+  if (tid) push(buffer, { kind: 'flattenTournamentDraws', tournamentId: tid });
+}
 
 export function recordTouchTournament(buffer: DeltaBuffer | undefined, tournamentId: string | undefined): void {
   if (!buffer) return;
@@ -90,14 +130,31 @@ export function recordTouchTournament(buffer: DeltaBuffer | undefined, tournamen
  *  Entry membership/person may have changed → refresh the entries fact. */
 export function recordParticipants(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
-  const seen = new Set<string>();
+  // One entries intent per tournament, scoped to the participants the notices named. A notice that names none (or a
+  // participant without an id) cannot be scoped, so its tournament falls back to the whole entries refresh.
+  const scopes = new Map<string, Set<string> | undefined>();
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     if (!tournamentId) continue;
-    if (!seen.has(tournamentId)) {
-      seen.add(tournamentId);
-      push(buffer, { kind: 'participants', tournamentId });
-    }
+    const named: string[] = Array.isArray(item?.participants)
+      ? item.participants.map((p: any) => p?.participantId)
+      : [];
+    const scoped = named.length > 0 && named.every(Boolean);
+    const prior = scopes.has(tournamentId) ? scopes.get(tournamentId) : new Set<string>();
+    if (!prior || !scoped) scopes.set(tournamentId, undefined);
+    else scopes.set(tournamentId, new Set([...prior, ...named]));
+  }
+  for (const [tournamentId, ids] of scopes) {
+    push(
+      buffer,
+      ids
+        ? { kind: 'participants', tournamentId, participantIds: [...ids].sort() }
+        : { kind: 'participants', tournamentId },
+    );
+  }
+  for (const item of params) {
+    const tournamentId = tidOf(buffer, item?.tournamentId);
+    if (!tournamentId) continue;
     // The `participants` intent above refreshes the ENTRIES fact only. A participant's
     // name is also denormalized onto `match_up_competitors.participant_name`, which is
     // written exclusively by the draw-scoped flatten — so a rename left those rows stale
@@ -124,27 +181,85 @@ export function recordParticipants(buffer: DeltaBuffer | undefined, params: any[
  *  notice-completeness work; before that, entries only refreshed on ADD/MODIFY_PARTICIPANTS.) */
 export function recordEntries(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
+  // Entry rows are event-grained (entryRows walks event.entries), so a notice naming its event re-projects only that
+  // event's entries. One without an eventId falls back to the whole tournament's entries.
   const seen = new Set<string>();
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
-    if (tournamentId && !seen.has(tournamentId)) {
-      seen.add(tournamentId);
-      push(buffer, { kind: 'entries', tournamentId });
-    }
+    if (!tournamentId) continue;
+    const eventId: string | undefined = item?.eventId || undefined;
+    const key = `${tournamentId}::${eventId ?? '*'}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    push(buffer, eventId ? { kind: 'entries', tournamentId, eventId } : { kind: 'entries', tournamentId });
   }
 }
 
 /** ADD_DRAW_DEFINITION `{ drawDefinition, tournamentId, eventId }` / MODIFY_DRAW_DEFINITION
- *  `{ tournamentId, eventId, drawDefinition }`. Re-project the draw + its top-level
+ *  `{ tournamentId, eventId, drawDefinition, structureIds }`. Re-project the draw + its
  *  structures. (ADD_DRAW_DEFINITION also flattens matchUps via recordAddDraw — this is
- *  additive.) */
-export function recordDraw(buffer: DeltaBuffer | undefined, params: any[]): void {
+ *  additive.)
+ *
+ *  With `scoped`, the intent carries the notice's `structureIds`: the structures the call changed, joined across the
+ *  notices the factory coalesced (factory 8.3). A notice that lists none cannot be attributed and stays unscoped, the
+ *  fail-safe direction. A new draw is never scoped: every one of its structures is new. */
+export function recordDraw(buffer: DeltaBuffer | undefined, params: any[], { scoped = false } = {}): void {
   if (!buffer || !Array.isArray(params)) return;
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     const drawId = item?.drawDefinition?.drawId ?? item?.drawId;
-    if (tournamentId && drawId) push(buffer, { kind: 'draw', tournamentId, drawId });
+    if (!tournamentId || !drawId) continue;
+    const structureIds = scoped ? namedStructureIds(item?.structureIds) : undefined;
+    push(
+      buffer,
+      structureIds ? { kind: 'draw', tournamentId, drawId, structureIds } : { kind: 'draw', tournamentId, drawId },
+    );
   }
+}
+
+function namedStructureIds(listed: unknown): string[] | undefined {
+  if (!Array.isArray(listed) || !listed.length || !listed.every((id) => typeof id === 'string' && id)) return undefined;
+  return [...new Set(listed as string[])].sort();
+}
+
+/**
+ * Decided once per request, when its intents are complete: a draw change that came with no matchUp notice for its
+ * draw (a round-naming policy attached to the draw, a structure renamed) can still move matchUp rows (`round_name`,
+ * `structure_name`), and nothing else in the request will write them. Each such draw is flattened, limited to the
+ * structures its notices named. A draw whose matchUps the request already writes (a score, a position change, a new
+ * draw) gets no extra flatten.
+ *
+ * Here and not in the builder: Projection-Producer groups the intents of many requests, after which "this request
+ * changed only the draw" can no longer be told.
+ */
+export function withDrawChangeFlattens(intents: ProjectionIntent[]): ProjectionIntent[] {
+  const written = new Set<string>(); // tid::drawId, or tid::* for every draw of a tournament
+  for (const intent of intents) {
+    if (intent.kind === 'flattenDraw') written.add(`${intent.tournamentId}::${intent.drawId}`);
+    else if (intent.kind === 'flattenTournamentDraws') written.add(`${intent.tournamentId}::*`);
+    else if (intent.kind === 'matchUpResult' && intent.drawId) written.add(`${intent.tournamentId}::${intent.drawId}`);
+  }
+  // tid::drawId → the draw's scope: the structures named, or null once any notice for it named none
+  const scopes = new Map<string, { tournamentId: string; drawId: string; structureIds: Set<string> | null }>();
+  for (const intent of intents) {
+    if (intent.kind !== 'draw') continue;
+    const key = `${intent.tournamentId}::${intent.drawId}`;
+    if (written.has(key) || written.has(`${intent.tournamentId}::*`)) continue;
+    const scope = scopes.get(key) ?? {
+      tournamentId: intent.tournamentId,
+      drawId: intent.drawId,
+      structureIds: new Set(),
+    };
+    if (!intent.structureIds) scope.structureIds = null;
+    else for (const structureId of intent.structureIds) scope.structureIds?.add(structureId);
+    scopes.set(key, scope);
+  }
+  const flattens: ProjectionIntent[] = [...scopes.values()].map(({ tournamentId, drawId, structureIds }) =>
+    structureIds
+      ? { kind: 'flattenDraw', tournamentId, drawId, structureIds: [...structureIds].sort() }
+      : { kind: 'flattenDraw', tournamentId, drawId },
+  );
+  return flattens.length ? [...intents, ...flattens] : intents;
 }
 
 /** PUBLISH_ORDER_OF_PLAY `{ tournamentId, scheduledDates, eventIds }` / UNPUBLISH_ORDER_OF_PLAY

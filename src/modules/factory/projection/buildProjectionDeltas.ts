@@ -59,20 +59,28 @@ export interface BuildDeltasArgs {
   // hydrated (in-context) matchUps of ONE draw. Injected so the engine specifics
   // stay in executionQueue and this module is purely testable.
   flattenDraw: (tournamentId: string, drawId: string) => Promise<any[]>;
+  // Write a changed matchUp's full row set (its competitor rows too) rather than the result row alone: the competitor
+  // rows of the matchUp a score moves a player into change with the score. It needs a flatten of the draw, so only a
+  // caller holding the WHOLE record asks for it: Projection-Producer, which reads the stored record. The inline flush
+  // can hold a partial record, on which the factory refuses the draw flatten (allDrawMatchUps declares no footprint),
+  // so it keeps the result row until that footprint is declared.
+  resultRowSets?: boolean;
 }
 
 // Grouped, de-duplicated intents.
 interface Grouped {
-  flattenDraws: Map<string, { tournamentId: string; drawId: string }>; // key tid::drawId
+  flattenDraws: Map<string, DrawScope>; // key tid::drawId
   touched: Set<string>; // tournamentIds needing a tournaments upsert
-  participants: Set<string>; // tournamentIds needing an entries refresh
+  participants: Set<string>; // tournamentIds needing a WHOLE entries refresh (an unscoped intent)
+  entryEvents: Map<string, Set<string>>; // tournamentId → eventIds whose entry set is replaced
+  entryParticipants: Map<string, Set<string>>; // tournamentId → participantIds whose entry rows are replaced
   events: Set<string>; // tournamentIds needing an events refresh
-  draws: Map<string, string>; // drawId → tournamentId (draw + its structures re-project)
+  draws: Map<string, DrawScope>; // key tid::drawId (draw + its structures re-project)
   seeds: Map<string, string>; // structureId → tournamentId (seeds re-project per structure)
   orderOfPlay: Set<string>; // tournamentIds needing an order-of-play publish-state refresh
   schedulingProfiles: Map<string, any[]>; // tournamentId → the scheduling plan to re-project
   participantPublish: Set<string>; // tournamentIds needing a participant-list publish-state refresh
-  matchUpResults: Map<string, { tournamentId: string; matchUp: any }>; // matchUpId → latest
+  matchUpResults: Map<string, { tournamentId: string; matchUp: any; drawId?: string }>; // matchUpId → latest
   venues: Map<string, { tournamentId: string; venue: any }>; // venueId → venue
   deleteVenues: { tournamentId: string; venueId: string }[];
   deleteDraws: { tournamentId: string; drawId: string }[];
@@ -84,8 +92,56 @@ interface Grouped {
   participantNames: Map<string, { tournamentId: string; participantId: string; participantName: string | null }>;
 }
 
+function addTo(map: Map<string, Set<string>>, key: string, values: string[]): void {
+  const set = map.get(key) ?? new Set<string>();
+  for (const value of values) set.add(value);
+  map.set(key, set);
+}
+
 function drawKey(tournamentId: string, drawId: string): string {
   return `${tournamentId}::${drawId}`;
+}
+
+// A draw and the structures an intent limits it to: `structureIds` null means the whole draw.
+interface DrawScope {
+  tournamentId: string;
+  drawId: string;
+  structureIds: Set<string> | null;
+}
+
+// Joins one more intent's scope into a draw's: named structures add up, and an unscoped intent makes it the whole draw.
+function addDrawScope(map: Map<string, DrawScope>, tournamentId: string, drawId: string, structureIds?: string[]) {
+  const key = drawKey(tournamentId, drawId);
+  const scope = map.get(key) ?? { tournamentId, drawId, structureIds: structureIds ? new Set<string>() : null };
+  if (!structureIds) scope.structureIds = null;
+  else for (const structureId of structureIds) scope.structureIds?.add(structureId);
+  map.set(key, scope);
+}
+
+/**
+ * The structure ids a scope covers within a draw: each named structure, top-level or a nested round robin group, with
+ * the groups nested in it (a group's matchUps carry the group's id). Undefined when the scope is the whole draw, or names every top-level
+ * structure, so the caller writes the whole draw.
+ */
+function scopedStructureIds(scope: DrawScope, draw: any): Set<string> | undefined {
+  if (!scope.structureIds) return undefined;
+  const topLevel: any[] = (draw?.structures ?? []).filter((structure: any) => structure?.structureId);
+  if (topLevel.every((structure) => scope.structureIds!.has(structure.structureId))) return undefined;
+  const covered = new Set<string>();
+  const addWithin = (structure: any) => {
+    if (!structure?.structureId) return;
+    covered.add(structure.structureId);
+    for (const nested of structure.structures ?? []) addWithin(nested);
+  };
+  // a named structure at any depth counts: a round robin group owns its own assignments, so its notice names the group
+  const visit = (structure: any) => {
+    if (!structure?.structureId) return;
+    if (scope.structureIds!.has(structure.structureId)) return addWithin(structure);
+    for (const nested of structure.structures ?? []) visit(nested);
+  };
+  for (const structure of topLevel) visit(structure);
+  // names that match no structure of the draw are not trusted to scope anything
+  return covered.size ? covered : undefined;
 }
 
 function group(intents: ProjectionIntent[], records: Record<string, any>): Grouped {
@@ -93,6 +149,8 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
     flattenDraws: new Map(),
     touched: new Set(),
     participants: new Set(),
+    entryEvents: new Map(),
+    entryParticipants: new Map(),
     events: new Set(),
     draws: new Map(),
     seeds: new Map(),
@@ -113,35 +171,47 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
   for (const intent of intents) {
     switch (intent.kind) {
       case 'flattenDraw':
-        g.flattenDraws.set(drawKey(intent.tournamentId, intent.drawId), intent);
+        addDrawScope(g.flattenDraws, intent.tournamentId, intent.drawId, intent.structureIds);
+        g.touched.add(intent.tournamentId);
+        break;
+      case 'flattenTournamentDraws':
+        for (const drawId of tournamentDrawIds(records, intent.tournamentId)) {
+          addDrawScope(g.flattenDraws, intent.tournamentId, drawId);
+        }
         g.touched.add(intent.tournamentId);
         break;
       case 'republishEvent':
         for (const drawId of eventDrawIds(records, intent.tournamentId, intent.eventId)) {
-          g.flattenDraws.set(drawKey(intent.tournamentId, drawId), { tournamentId: intent.tournamentId, drawId });
+          addDrawScope(g.flattenDraws, intent.tournamentId, drawId);
         }
         g.touched.add(intent.tournamentId);
         break;
       case 'matchUpResult':
-        g.matchUpResults.set(intent.matchUp.matchUpId, { tournamentId: intent.tournamentId, matchUp: intent.matchUp });
+        g.matchUpResults.set(intent.matchUp.matchUpId, {
+          tournamentId: intent.tournamentId,
+          matchUp: intent.matchUp,
+          drawId: intent.drawId,
+        });
         break;
       case 'touchTournament':
         g.touched.add(intent.tournamentId);
         break;
       case 'participants':
-        g.participants.add(intent.tournamentId);
+        if (intent.participantIds?.length) addTo(g.entryParticipants, intent.tournamentId, intent.participantIds);
+        else g.participants.add(intent.tournamentId);
         g.touched.add(intent.tournamentId);
         break;
       case 'entries':
         // Same entries-fact refresh as `participants`, but a pure entry change does
         // not alter the tournaments row, so it does not force a tournaments upsert.
-        g.participants.add(intent.tournamentId);
+        if (intent.eventId) addTo(g.entryEvents, intent.tournamentId, [intent.eventId]);
+        else g.participants.add(intent.tournamentId);
         break;
       case 'events':
         g.events.add(intent.tournamentId);
         break;
       case 'draw':
-        g.draws.set(intent.drawId, intent.tournamentId);
+        addDrawScope(g.draws, intent.tournamentId, intent.drawId, intent.structureIds);
         break;
       case 'seeds':
         g.seeds.set(intent.structureId, intent.tournamentId);
@@ -184,6 +254,13 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
     }
   }
   return g;
+}
+
+function tournamentDrawIds(records: Record<string, any>, tournamentId: string): string[] {
+  return (records?.[tournamentId]?.events ?? [])
+    .flatMap((event: any) => event?.drawDefinitions ?? [])
+    .map((drawDefinition: any) => drawDefinition?.drawId)
+    .filter(Boolean);
 }
 
 function eventDrawIds(records: Record<string, any>, tournamentId: string, eventId: string): string[] {
@@ -318,9 +395,13 @@ async function flattenDrawDeltas(
   coveredMatchUpIds: Set<string>,
 ): Promise<ProjectionDelta[]> {
   const deltas: ProjectionDelta[] = [];
-  for (const { tournamentId, drawId } of g.flattenDraws.values()) {
-    const matchUps = await args.flattenDraw(tournamentId, drawId);
+  for (const scope of g.flattenDraws.values()) {
+    const { tournamentId, drawId } = scope;
     const record = args.tournamentRecords?.[tournamentId];
+    const within = scopedStructureIds(scope, findDrawContext(record, drawId)?.draw);
+    const flattened = await args.flattenDraw(tournamentId, drawId);
+    // a scoped flatten writes only the named structures' matchUps; the draw is hydrated whole either way
+    const matchUps = within ? (flattened ?? []).filter((matchUp: any) => within.has(matchUp?.structureId)) : flattened;
 
     // Derive the progression edges rather than trusting whatever the flatten carried:
     // draws generated before the edges were materialised (and TODS records not produced
@@ -341,42 +422,131 @@ async function flattenDrawDeltas(
       // its TEAM parent below, so processing it here too would double-project it
       // (once STANDARD, once RUBBER) onto the same match_up_id.
       if (matchUp?.collectionId) continue;
-      // publish INTENT + embargo resolve per-matchUp through the structure/stage/
-      // draw cascade (embargo is stored, never collapsed into a visible flag).
-      const status = eventPublishStatus(record, statusCache, matchUp?.eventId);
-      const { published, embargo, scheduleEmbargo } = resolveMatchUpPublishState(
-        status,
-        matchUp?.drawId,
-        matchUp?.structureId,
-        matchUp?.stage,
-        matchUp?.roundNumber,
-      );
-      const ctx: MatchUpRowContext = { tournamentId, providerId, published, embargo, scheduleEmbargo };
-      const { matchUpRows, competitorRows } = matchUpRowSet(matchUp, ctx);
-      for (const row of matchUpRows) {
-        coveredMatchUpIds.add(row.match_up_id);
-        deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, 'flattenDraw'));
-      }
-      for (const row of competitorRows) {
-        deltas.push(
-          upsert(
-            tournamentId,
-            TABLE_MATCH_UP_COMPETITORS,
-            { match_up_id: row.match_up_id, side_number: row.side_number, competitor_index: row.competitor_index },
-            row,
-            'flattenDraw',
-          ),
-        );
-      }
+      const rowSet = matchUpRowSetOf(matchUp, { tournamentId, providerId, record, statusCache });
+      // replace, not only upsert: a flatten raised by a removed result or a removed BYE must clear the competitor rows
+      // of sides that emptied (notice-completeness.spec.ts: feed-in and Curtis removals, a BYE taken out)
+      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'flattenDraw', true));
     }
   }
   return deltas;
 }
 
-function resultDeltas(g: Grouped, records: Record<string, any>, coveredMatchUpIds: Set<string>): ProjectionDelta[] {
+/** A hydrated (in-context) matchUp's rows: its match_ups row(s) and competitor rows, with its publish state resolved. */
+function matchUpRowSetOf(
+  matchUp: any,
+  {
+    tournamentId,
+    providerId,
+    record,
+    statusCache,
+  }: { tournamentId: string; providerId?: string; record: any; statusCache: Map<string, any> },
+) {
+  // publish INTENT + embargo resolve per-matchUp through the structure/stage/
+  // draw cascade (embargo is stored, never collapsed into a visible flag).
+  const status = eventPublishStatus(record, statusCache, matchUp?.eventId);
+  const { published, embargo, scheduleEmbargo } = resolveMatchUpPublishState(
+    status,
+    matchUp?.drawId,
+    matchUp?.structureId,
+    matchUp?.stage,
+    matchUp?.roundNumber,
+  );
+  const ctx: MatchUpRowContext = { tournamentId, providerId, published, embargo, scheduleEmbargo };
+  return matchUpRowSet(matchUp, ctx);
+}
+
+/**
+ * Deltas for a row set. With `replaceCompetitors`, each matchUp's competitor rows are deleted before the survivors
+ * are written, so a side that emptied (a result removed, a winner taken back out of the next round) leaves no row.
+ */
+function rowSetDeltas(
+  tournamentId: string,
+  { matchUpRows, competitorRows }: { matchUpRows: any[]; competitorRows: any[] },
+  coveredMatchUpIds: Set<string>,
+  topic: string,
+  replaceCompetitors = false,
+): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
-  for (const { tournamentId, matchUp } of g.matchUpResults.values()) {
-    if (coveredMatchUpIds.has(matchUp.matchUpId)) continue; // already fully built by a flatten
+  for (const row of matchUpRows) {
+    coveredMatchUpIds.add(row.match_up_id);
+    deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, topic));
+    if (replaceCompetitors)
+      deltas.push(
+        del(
+          tournamentId,
+          TABLE_MATCH_UP_COMPETITORS,
+          { tournament_id: tournamentId, match_up_id: row.match_up_id },
+          topic,
+        ),
+      );
+  }
+  for (const row of competitorRows) {
+    deltas.push(
+      upsert(
+        tournamentId,
+        TABLE_MATCH_UP_COMPETITORS,
+        { match_up_id: row.match_up_id, side_number: row.side_number, competitor_index: row.competitor_index },
+        row,
+        topic,
+      ),
+    );
+  }
+  return deltas;
+}
+
+/**
+ * A scored matchUp, and every matchUp a score moves a participant into (a winner advancing, a loser fed into a
+ * consolation structure), raise MODIFY_MATCHUP. Its full row set is written from the hydrated draw — the match_ups row
+ * and its competitor rows — because the competitors of the next round's matchUp change with the score: a result row
+ * alone would leave that matchUp without its players until something re-flattened the whole draw. Each draw is
+ * flattened once per batch however many of its matchUps scored. Only with `resultRowSets` (a caller holding the whole
+ * record); otherwise, and for an intent without a drawId (recorded before the drawId rode it), the result row alone.
+ */
+async function resultDeltas(
+  g: Grouped,
+  args: BuildDeltasArgs,
+  coveredMatchUpIds: Set<string>,
+): Promise<ProjectionDelta[]> {
+  const deltas: ProjectionDelta[] = [];
+  const records = args.tournamentRecords;
+  const byDraw = new Map<string, { tournamentId: string; drawId: string; matchUps: any[] }>();
+  const resultRowOnly: { tournamentId: string; matchUp: any }[] = [];
+  for (const result of g.matchUpResults.values()) {
+    if (coveredMatchUpIds.has(result.matchUp.matchUpId)) continue; // already fully built by a flatten
+    if (!args.resultRowSets || !result.drawId) {
+      resultRowOnly.push(result);
+      continue;
+    }
+    const key = drawKey(result.tournamentId, result.drawId);
+    const draw = byDraw.get(key) ?? { tournamentId: result.tournamentId, drawId: result.drawId, matchUps: [] };
+    draw.matchUps.push(result.matchUp);
+    byDraw.set(key, draw);
+  }
+  for (const { tournamentId, drawId, matchUps } of byDraw.values()) {
+    const hydrated = (await args.flattenDraw(tournamentId, drawId)) ?? [];
+    const record = records?.[tournamentId];
+    const drawDefinition = (record?.events ?? [])
+      .flatMap((event: any) => event?.drawDefinitions ?? [])
+      .find((d: any) => d?.drawId === drawId);
+    if (drawDefinition) applyProgressionEdges({ drawDefinitions: [drawDefinition], matchUps: hydrated });
+    const byId = new Map(hydrated.map((m: any) => [m?.matchUpId, m]));
+    const providerId = providerIdOf(records, tournamentId);
+    const statusCache = new Map<string, any>();
+    for (const scored of matchUps) {
+      let target: any = byId.get(scored.matchUpId);
+      // a rubber is projected through its TEAM matchUp, as the flatten does
+      if (target?.collectionId) target = byId.get(target.matchUpTieId);
+      if (!target) {
+        resultRowOnly.push({ tournamentId, matchUp: scored });
+        continue;
+      }
+      if (coveredMatchUpIds.has(target.matchUpId)) continue;
+      const rowSet = matchUpRowSetOf(target, { tournamentId, providerId, record, statusCache });
+      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'modifyMatchUp', true));
+    }
+  }
+  for (const { tournamentId, matchUp } of resultRowOnly) {
+    if (coveredMatchUpIds.has(matchUp.matchUpId)) continue;
     const row = matchUpResultRow(matchUp, tournamentId, providerIdOf(records, tournamentId));
     coveredMatchUpIds.add(row.match_up_id); // a re-scored matchUp must not be deleted this cycle
     deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, 'modifyMatchUp'));
@@ -407,10 +577,12 @@ function discoveryDeltas(g: Grouped, records: Record<string, any>): ProjectionDe
   const tournamentIds = new Set<string>([
     ...g.touched,
     ...g.participants,
+    ...g.entryEvents.keys(),
+    ...g.entryParticipants.keys(),
     ...g.events,
     ...g.orderOfPlay,
     ...g.participantPublish,
-    ...g.draws.values(),
+    ...[...g.draws.values()].map((d) => d.tournamentId),
     ...g.seeds.values(),
     ...g.deleteMatchUps.values(),
     ...g.deleteEvents.values(),
@@ -504,13 +676,15 @@ function findDrawContext(record: any, drawId: string): { eventId: string; draw: 
   return undefined;
 }
 
-// Per draw: upsert the draw row, then delete-by-draw + re-insert its top-level
-// structures (a structure can be added/removed within a draw). The draw upsert
-// precedes its structures (structures FK → draws), and the structures delete
-// precedes their re-inserts (array = apply order).
+// Per draw: upsert the draw row, then its structures. Unscoped, the draw's structure rows are replaced: delete-by-draw,
+// then re-insert every structure (a structure can be added or removed within a draw). Scoped to the structures a
+// notice named, those are upserted and the rest left alone: the factory lists every remaining structure of a draw for
+// a change it cannot name (a structure removed), so a scoped list never hides a removal. The draw upsert precedes its
+// structures (structures FK → draws), and the structures delete precedes their re-inserts (array = apply order).
 function drawDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
-  for (const [drawId, tournamentId] of g.draws) {
+  for (const scope of g.draws.values()) {
+    const { tournamentId, drawId } = scope;
     const record = records?.[tournamentId];
     if (!record) continue;
     const found = findDrawContext(record, drawId);
@@ -518,9 +692,14 @@ function drawDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[]
     const providerId = providerIdOf(records, tournamentId);
     const drawRowData = drawRow(found.draw, tournamentId, found.eventId, providerId);
     deltas.push(upsert(tournamentId, TABLE_DRAWS, { draw_id: drawId }, drawRowData, 'draw'));
-    deltas.push(del(tournamentId, TABLE_STRUCTURES, { tournament_id: tournamentId, draw_id: drawId }, 'draw'));
+    const within = scopedStructureIds(scope, found.draw);
+    if (!within)
+      deltas.push(del(tournamentId, TABLE_STRUCTURES, { tournament_id: tournamentId, draw_id: drawId }, 'draw'));
     const ctxBase = { tournamentId, eventId: found.eventId, drawId, providerId };
-    collectStructureDeltas(found.draw.structures, ctxBase, null, tournamentId, deltas);
+    const structures = within
+      ? found.draw.structures.filter((structure: any) => within.has(structure?.structureId))
+      : found.draw.structures;
+    collectStructureDeltas(structures, ctxBase, null, tournamentId, deltas);
   }
   return deltas;
 }
@@ -652,18 +831,43 @@ function schedulingProfileDeltas(g: Grouped): ProjectionDelta[] {
 // lands on the freshly re-inserted rows.
 function entryDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
+  const upsertEntry = (tournamentId: string, row: any) =>
+    deltas.push(
+      upsert(
+        tournamentId,
+        TABLE_ENTRIES,
+        { tournament_id: row.tournament_id, event_id: row.event_id, participant_id: row.participant_id },
+        row,
+        'participants',
+      ),
+    );
+  // An unscoped intent: the whole tournament's entries, as a rebuild does.
   for (const tournamentId of g.participants) {
     deltas.push(del(tournamentId, TABLE_ENTRIES, { tournament_id: tournamentId }, 'participants'));
-    for (const row of entryRows(records?.[tournamentId])) {
+    for (const row of entryRows(records?.[tournamentId])) upsertEntry(tournamentId, row);
+  }
+  // Scoped intents keep the same delete-then-reinsert guarantee within their scope: an event's entry set, and a
+  // participant's rows across events, can each shrink, and the delete clears whatever no longer survives. A
+  // tournament already refreshed whole is skipped; a participant's rows inside a refreshed event are not written twice.
+  const tournamentIds = new Set([...g.entryEvents.keys(), ...g.entryParticipants.keys()]);
+  for (const tournamentId of tournamentIds) {
+    if (g.participants.has(tournamentId)) continue;
+    const rows = entryRows(records?.[tournamentId]);
+    const eventIds = g.entryEvents.get(tournamentId) ?? new Set<string>();
+    for (const eventId of eventIds) {
+      deltas.push(del(tournamentId, TABLE_ENTRIES, { tournament_id: tournamentId, event_id: eventId }, 'participants'));
+      for (const row of rows) if (row.event_id === eventId) upsertEntry(tournamentId, row);
+    }
+    for (const participantId of g.entryParticipants.get(tournamentId) ?? []) {
       deltas.push(
-        upsert(
+        del(
           tournamentId,
           TABLE_ENTRIES,
-          { tournament_id: row.tournament_id, event_id: row.event_id, participant_id: row.participant_id },
-          row,
+          { tournament_id: tournamentId, participant_id: participantId },
           'participants',
         ),
       );
+      for (const row of rows) if (row.participant_id === participantId) upsertEntry(tournamentId, row);
     }
   }
   return deltas;
@@ -760,6 +964,7 @@ export async function buildProjectionDeltas(args: BuildDeltasArgs): Promise<Proj
   const coveredMatchUpIds = new Set<string>();
 
   const flatten = await flattenDrawDeltas(g, args, coveredMatchUpIds);
+  const results = await resultDeltas(g, args, coveredMatchUpIds);
 
   return [
     ...tournamentDeltas(g, args.tournamentRecords),
@@ -774,7 +979,7 @@ export async function buildProjectionDeltas(args: BuildDeltasArgs): Promise<Proj
     ...participantPublishDeltas(g, args.tournamentRecords),
     ...venueDeltas(g, args.tournamentRecords),
     ...flatten,
-    ...resultDeltas(g, args.tournamentRecords, coveredMatchUpIds),
+    ...results,
     ...entryDeltas(g, args.tournamentRecords),
     ...claimDeltas(g),
     // after `flatten`: when both fire the flatten already wrote the correct name, and
