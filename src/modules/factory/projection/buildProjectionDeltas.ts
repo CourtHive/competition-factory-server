@@ -69,13 +69,13 @@ export interface BuildDeltasArgs {
 
 // Grouped, de-duplicated intents.
 interface Grouped {
-  flattenDraws: Map<string, { tournamentId: string; drawId: string }>; // key tid::drawId
+  flattenDraws: Map<string, DrawScope>; // key tid::drawId
   touched: Set<string>; // tournamentIds needing a tournaments upsert
   participants: Set<string>; // tournamentIds needing a WHOLE entries refresh (an unscoped intent)
   entryEvents: Map<string, Set<string>>; // tournamentId → eventIds whose entry set is replaced
   entryParticipants: Map<string, Set<string>>; // tournamentId → participantIds whose entry rows are replaced
   events: Set<string>; // tournamentIds needing an events refresh
-  draws: Map<string, string>; // drawId → tournamentId (draw + its structures re-project)
+  draws: Map<string, DrawScope>; // key tid::drawId (draw + its structures re-project)
   seeds: Map<string, string>; // structureId → tournamentId (seeds re-project per structure)
   orderOfPlay: Set<string>; // tournamentIds needing an order-of-play publish-state refresh
   schedulingProfiles: Map<string, any[]>; // tournamentId → the scheduling plan to re-project
@@ -100,6 +100,42 @@ function addTo(map: Map<string, Set<string>>, key: string, values: string[]): vo
 
 function drawKey(tournamentId: string, drawId: string): string {
   return `${tournamentId}::${drawId}`;
+}
+
+// A draw and the structures an intent limits it to: `structureIds` null means the whole draw.
+interface DrawScope {
+  tournamentId: string;
+  drawId: string;
+  structureIds: Set<string> | null;
+}
+
+// Joins one more intent's scope into a draw's: named structures add up, and an unscoped intent makes it the whole draw.
+function addDrawScope(map: Map<string, DrawScope>, tournamentId: string, drawId: string, structureIds?: string[]) {
+  const key = drawKey(tournamentId, drawId);
+  const scope = map.get(key) ?? { tournamentId, drawId, structureIds: structureIds ? new Set<string>() : null };
+  if (!structureIds) scope.structureIds = null;
+  else for (const structureId of structureIds) scope.structureIds?.add(structureId);
+  map.set(key, scope);
+}
+
+/**
+ * The structure ids a scope covers within a draw: each named structure with the round robin groups nested in it (a
+ * group's matchUps carry the group's id). Undefined when the scope is the whole draw, or names every top-level
+ * structure, so the caller writes the whole draw.
+ */
+function scopedStructureIds(scope: DrawScope, draw: any): Set<string> | undefined {
+  if (!scope.structureIds) return undefined;
+  const topLevel: any[] = (draw?.structures ?? []).filter((structure: any) => structure?.structureId);
+  if (topLevel.every((structure) => scope.structureIds!.has(structure.structureId))) return undefined;
+  const covered = new Set<string>();
+  const addWithin = (structure: any) => {
+    if (!structure?.structureId) return;
+    covered.add(structure.structureId);
+    for (const nested of structure.structures ?? []) addWithin(nested);
+  };
+  for (const structure of topLevel) if (scope.structureIds.has(structure.structureId)) addWithin(structure);
+  // names that match no structure of the draw are not trusted to scope anything
+  return covered.size ? covered : undefined;
 }
 
 function group(intents: ProjectionIntent[], records: Record<string, any>): Grouped {
@@ -129,18 +165,18 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
   for (const intent of intents) {
     switch (intent.kind) {
       case 'flattenDraw':
-        g.flattenDraws.set(drawKey(intent.tournamentId, intent.drawId), intent);
+        addDrawScope(g.flattenDraws, intent.tournamentId, intent.drawId, intent.structureIds);
         g.touched.add(intent.tournamentId);
         break;
       case 'flattenTournamentDraws':
         for (const drawId of tournamentDrawIds(records, intent.tournamentId)) {
-          g.flattenDraws.set(drawKey(intent.tournamentId, drawId), { tournamentId: intent.tournamentId, drawId });
+          addDrawScope(g.flattenDraws, intent.tournamentId, drawId);
         }
         g.touched.add(intent.tournamentId);
         break;
       case 'republishEvent':
         for (const drawId of eventDrawIds(records, intent.tournamentId, intent.eventId)) {
-          g.flattenDraws.set(drawKey(intent.tournamentId, drawId), { tournamentId: intent.tournamentId, drawId });
+          addDrawScope(g.flattenDraws, intent.tournamentId, drawId);
         }
         g.touched.add(intent.tournamentId);
         break;
@@ -169,7 +205,7 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
         g.events.add(intent.tournamentId);
         break;
       case 'draw':
-        g.draws.set(intent.drawId, intent.tournamentId);
+        addDrawScope(g.draws, intent.tournamentId, intent.drawId, intent.structureIds);
         break;
       case 'seeds':
         g.seeds.set(intent.structureId, intent.tournamentId);
@@ -353,9 +389,13 @@ async function flattenDrawDeltas(
   coveredMatchUpIds: Set<string>,
 ): Promise<ProjectionDelta[]> {
   const deltas: ProjectionDelta[] = [];
-  for (const { tournamentId, drawId } of g.flattenDraws.values()) {
-    const matchUps = await args.flattenDraw(tournamentId, drawId);
+  for (const scope of g.flattenDraws.values()) {
+    const { tournamentId, drawId } = scope;
     const record = args.tournamentRecords?.[tournamentId];
+    const within = scopedStructureIds(scope, findDrawContext(record, drawId)?.draw);
+    const flattened = await args.flattenDraw(tournamentId, drawId);
+    // a scoped flatten writes only the named structures' matchUps; the draw is hydrated whole either way
+    const matchUps = within ? (flattened ?? []).filter((matchUp: any) => within.has(matchUp?.structureId)) : flattened;
 
     // Derive the progression edges rather than trusting whatever the flatten carried:
     // draws generated before the edges were materialised (and TODS records not produced
@@ -536,7 +576,7 @@ function discoveryDeltas(g: Grouped, records: Record<string, any>): ProjectionDe
     ...g.events,
     ...g.orderOfPlay,
     ...g.participantPublish,
-    ...g.draws.values(),
+    ...[...g.draws.values()].map((d) => d.tournamentId),
     ...g.seeds.values(),
     ...g.deleteMatchUps.values(),
     ...g.deleteEvents.values(),
@@ -630,13 +670,15 @@ function findDrawContext(record: any, drawId: string): { eventId: string; draw: 
   return undefined;
 }
 
-// Per draw: upsert the draw row, then delete-by-draw + re-insert its top-level
-// structures (a structure can be added/removed within a draw). The draw upsert
-// precedes its structures (structures FK → draws), and the structures delete
-// precedes their re-inserts (array = apply order).
+// Per draw: upsert the draw row, then its structures. Unscoped, the draw's structure rows are replaced: delete-by-draw,
+// then re-insert every structure (a structure can be added or removed within a draw). Scoped to the structures a
+// notice named, those are upserted and the rest left alone: the factory lists every remaining structure of a draw for
+// a change it cannot name (a structure removed), so a scoped list never hides a removal. The draw upsert precedes its
+// structures (structures FK → draws), and the structures delete precedes their re-inserts (array = apply order).
 function drawDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
-  for (const [drawId, tournamentId] of g.draws) {
+  for (const scope of g.draws.values()) {
+    const { tournamentId, drawId } = scope;
     const record = records?.[tournamentId];
     if (!record) continue;
     const found = findDrawContext(record, drawId);
@@ -644,9 +686,14 @@ function drawDeltas(g: Grouped, records: Record<string, any>): ProjectionDelta[]
     const providerId = providerIdOf(records, tournamentId);
     const drawRowData = drawRow(found.draw, tournamentId, found.eventId, providerId);
     deltas.push(upsert(tournamentId, TABLE_DRAWS, { draw_id: drawId }, drawRowData, 'draw'));
-    deltas.push(del(tournamentId, TABLE_STRUCTURES, { tournament_id: tournamentId, draw_id: drawId }, 'draw'));
+    const within = scopedStructureIds(scope, found.draw);
+    if (!within)
+      deltas.push(del(tournamentId, TABLE_STRUCTURES, { tournament_id: tournamentId, draw_id: drawId }, 'draw'));
     const ctxBase = { tournamentId, eventId: found.eventId, drawId, providerId };
-    collectStructureDeltas(found.draw.structures, ctxBase, null, tournamentId, deltas);
+    const structures = within
+      ? found.draw.structures.filter((structure: any) => within.has(structure?.structureId))
+      : found.draw.structures;
+    collectStructureDeltas(structures, ctxBase, null, tournamentId, deltas);
   }
   return deltas;
 }

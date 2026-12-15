@@ -31,7 +31,7 @@ import { refusedTestDataMethods } from '../../helpers/testDataMethods';
 import { withoutReportedNoOps } from './presenceNoOps';
 import { getMutationEngine } from '../../engines/getMutationEngine';
 import { withTournamentLock } from 'src/services/tournamentMutex';
-import { createDeltaBuffer } from '../../projection/deltaBuffer';
+import { createDeltaBuffer, withDrawChangeFlattens } from '../../projection/deltaBuffer';
 import { drawIntegrityMode } from '../../helpers/drawIntegrity';
 import { warmEventDataCache } from './warmEventDataCache';
 import { newWriteScope } from '../../helpers/writeScope';
@@ -294,7 +294,8 @@ export async function executionQueue(
             // (RECOVERY-004, Mentat/planning/RECOVERY_004_MISSED_ENQUEUE_REPAIR.md).
             if (deltaBuffer && projectionOutbox && innerResult.success)
               await flushProjection({
-                intents: deltaBuffer.intents,
+                // the per-request decision: a draw changed without a matchUp notice is flattened here
+                intents: withDrawChangeFlattens(deltaBuffer.intents),
                 projectionOutbox,
                 mutatedTournamentRecords,
                 partial: !!partial,
