@@ -631,8 +631,7 @@ CASES.push({
 //   - match_ups.round_name on a round-naming policy: MODIFY_DRAW_DEFINITION maps to the `draw` intent (draws + structures
 //     only); MODIFY_TOURNAMENT_DETAIL maps to `touchTournament` only. Neither re-flattens match_ups.
 //   - a TEAM line-up change: MODIFY_MATCHUP for the dual → slim row; the rubbers' competitor rows are never rebuilt.
-const EXPECTED_DIVERGENCE: Record<string, string[]> = {
-};
+const EXPECTED_DIVERGENCE: Record<string, string[]> = {};
 
 // Mutations whose rebuild changes no read-model row on this factory build, so conformance is vacuous: measured, not
 // assumed. An event-scoped round-naming policy does not change any hydrated roundName.
