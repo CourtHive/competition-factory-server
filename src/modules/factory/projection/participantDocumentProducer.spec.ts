@@ -138,6 +138,27 @@ describe('drainParticipantDocumentRequests', () => {
     expect(call.deltas[0].op).toEqual('snapshot_begin');
   });
 
+  it('serves a request that names participants with their documents only, outside a span', async () => {
+    const record = makeRecord();
+    const [first] = defined(record.participants);
+    const outbox = fakeOutbox({
+      pendingParticipantDocumentRequests: vi
+        .fn()
+        .mockResolvedValue([{ ...request(record.tournamentId), participantIds: [first.participantId, 'gone'] }]),
+      readForProjection: vi.fn().mockResolvedValue({ tournamentRecord: record, updatedAt: 'u1' }),
+    });
+
+    await drainParticipantDocumentRequests(outbox);
+
+    const { deltas } = outbox.completeParticipantDocuments.mock.calls[0][0];
+    // the named participant's document, and a delete for the one that no longer exists; no purge, no markers
+    expect(deltas.map((d: any) => `${d.op}:${d.key.participant_id}`).sort()).toEqual([
+      'delete:gone',
+      `upsert:${first.participantId}`,
+    ]);
+    expect(deltas.every((d: any) => d.table === TABLE_PUBLIC_PARTICIPANTS && !d.snapshotId)).toBe(true);
+  });
+
   it('completes a request for a tournament that no longer exists with an empty span', async () => {
     const outbox = fakeOutbox({
       pendingParticipantDocumentRequests: vi.fn().mockResolvedValue([request('gone')]),
