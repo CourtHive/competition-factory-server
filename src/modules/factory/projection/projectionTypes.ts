@@ -6,7 +6,8 @@
  */
 export type ProjectionIntent =
   | { kind: 'flattenDraw'; tournamentId: string; drawId: string }
-  | { kind: 'matchUpResult'; tournamentId: string; matchUp: any }
+  // drawId (from the notice) lets the producer write the matchUp's full row set from the hydrated draw
+  | { kind: 'matchUpResult'; tournamentId: string; matchUp: any; drawId?: string }
   | { kind: 'republishEvent'; tournamentId: string; eventId: string }
   | { kind: 'claimPerson'; tournamentId: string; participantId: string; personId: string }
   // A rename fans out to every competitor row carrying that participant's name.
