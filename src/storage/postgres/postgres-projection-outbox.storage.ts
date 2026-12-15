@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 
 import { commandClient } from './commandTransaction';
+import { readPhysicalFootprint } from './physicalFootprintReader';
 import { placeShardedRecords } from './tournamentRows';
 import { PG_POOL } from './postgres.config';
 import {
@@ -59,13 +60,56 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
     await this.inTransaction((client) => this.insertChunks(client, deltas));
   }
 
-  async readForProjection(tournamentId: string): Promise<ProjectionSource | undefined> {
+  /**
+   * The stored record for a projection build. With `drawIds`, a tournament whose shards are its record is read
+   * draw-scoped: its shell, its participants row and those draws, in one statement, with the revision the fence then
+   * compares. Anything the footprint reader cannot serve that way falls back to the whole record.
+   */
+  async readForProjection(
+    tournamentId: string,
+    options?: { drawIds?: string[] },
+  ): Promise<ProjectionSource | undefined> {
+    if (options?.drawIds?.length) {
+      const read = await this.readDrawScoped(tournamentId, options.drawIds);
+      if (read) return read;
+    }
     const result = await this.pool.query(
       'SELECT tournament_id, data, updated_at::text AS updated_at FROM tournaments WHERE tournament_id = $1',
       [tournamentId],
     );
     const [row] = await placeShardedRecords(this.pool, result.rows);
     return row ? { tournamentRecord: row.data, updatedAt: row.updated_at } : undefined;
+  }
+
+  /**
+   * The draw-scoped read, or undefined for the whole-record read: a tournament not sharded, a footprint the reader does
+   * not serve, or a reader error (logged), since the whole read is always correct and this one only saves work.
+   */
+  private async readDrawScoped(tournamentId: string, drawIds: string[]): Promise<ProjectionSource | undefined> {
+    try {
+      const read = await readPhysicalFootprint(this.pool, {
+        tournamentId,
+        footprint: {
+          tournament: false,
+          shards: ['shell', 'draw', 'drawParticipants'],
+          drawIds: [...drawIds],
+          eventIds: [],
+          wholeRecordMethods: [],
+        },
+        // the shards are the record (068), and never from the shared body cache
+        authoritative: true,
+      });
+      if (read.kind === 'partial' && read.loadedFootprint.shards.includes('participants')) {
+        return {
+          tournamentRecord: read.tournamentRecord,
+          updatedAt: read.previousServerUpdatedAt,
+          revision: read.parentRevision,
+        };
+      }
+    } catch (err: any) {
+      this.logger.warn(`draw-scoped read of ${tournamentId} failed, reading it whole: ${err?.message}`);
+    }
+    return undefined;
   }
 
   async enqueueIfUnchanged({
@@ -191,15 +235,17 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
     tournamentId,
     upToSeq,
     updatedAt,
+    revision,
     deltas,
   }: {
     tournamentId: string;
     upToSeq: string;
     updatedAt: string;
+    revision?: string;
     deltas: ProjectionDelta[];
   }): Promise<FencedEnqueueResult> {
     return this.inTransaction(async (client) => {
-      const outcome = await this.fencedInsert(client, tournamentId, updatedAt, deltas);
+      const outcome = await this.fencedInsert(client, tournamentId, updatedAt, deltas, revision);
       if (outcome !== 'changed') await this.deleteDeltaRequests(client, tournamentId, upToSeq);
       return outcome;
     });
@@ -334,16 +380,22 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
   /**
    * FOR SHARE: a save of this tournament (INSERT … ON CONFLICT DO UPDATE takes the row lock) waits for the calling
    * transaction, so its deltas land after these. Compared as text: `updated_at` keeps microseconds a JS Date drops.
+   * A draw-scoped read is fenced on its `revision` instead, the expression the footprint reader returns as
+   * `parentRevision`, so the comparison is exact.
    */
   private async fencedInsert(
     client: PoolClient,
     tournamentId: string,
     updatedAt: string,
     deltas: ProjectionDelta[],
+    revision?: string,
   ): Promise<FencedEnqueueResult> {
     const fence = await client.query(
-      'SELECT updated_at::text = $2 AS unchanged FROM tournaments WHERE tournament_id = $1 FOR SHARE',
-      [tournamentId, updatedAt],
+      revision === undefined
+        ? 'SELECT updated_at::text = $2 AS unchanged FROM tournaments WHERE tournament_id = $1 FOR SHARE'
+        : `SELECT xmin::text || '/' || extract(epoch FROM updated_at)::text = $2 AS unchanged
+             FROM tournaments WHERE tournament_id = $1 FOR SHARE`,
+      [tournamentId, revision ?? updatedAt],
     );
     if (!fence.rows.length) return 'missing';
     if (!fence.rows[0].unchanged) return 'changed';
