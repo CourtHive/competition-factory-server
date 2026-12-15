@@ -31,6 +31,7 @@ import { refusedTestDataMethods } from '../../helpers/testDataMethods';
 import { withoutReportedNoOps } from './presenceNoOps';
 import { getMutationEngine } from '../../engines/getMutationEngine';
 import { withTournamentLock } from 'src/services/tournamentMutex';
+import { FENCED_BY_NEWER_OWNER } from 'src/common/constants/app';
 import { createDeltaBuffer, withDrawChangeFlattens } from '../../projection/deltaBuffer';
 import { drawIntegrityMode } from '../../helpers/drawIntegrity';
 import { warmEventDataCache } from './warmEventDataCache';
@@ -61,6 +62,8 @@ export async function executionQueue(
   }
 
   if (!storage) return { error: 'Storage not provided' };
+  // When the command arrived, before it waits for the lock: a process deposed while it waited refuses it (below).
+  const receivedAt = performance.now();
 
   // refused before the lock and the first write: a test-data method rewrites the live record (helpers/testDataMethods)
   const refused = refusedTestDataMethods(methods);
@@ -152,7 +155,11 @@ export async function executionQueue(
           // OWNERSHIP (CFS_OWNER_EPOCH_GRANTS): claim before the read, inside the lock and outside the command's
           // transaction. Claimed at save time instead, a write another process committed between this read and the
           // claim would be in neither the read nor fenced, and this save would replace it.
-          await storage?.claimTournaments?.(tournamentIds);
+          // A command queued here before this process was deposed is refused without a claim and answered as fenced,
+          // like a fenced save: the client resends it, and placement sends it to the current owner. Claiming for it
+          // instead would take the tournament back from that owner (the ownership bounce).
+          const claim = await storage?.claimTournaments?.(tournamentIds, { receivedAt });
+          if (claim?.refused?.length) return { error: FENCED_BY_NEWER_OWNER, fenced: true, tournamentIds };
           return runDurableCommand(payload, services?.commandReceipts, async () => {
             // LOAD PROFILE (Stage 0 of tournament-affinity sharding): the clock
             // starts after the lock is acquired, so what is measured is the work
