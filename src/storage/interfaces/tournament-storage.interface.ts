@@ -108,6 +108,11 @@ export type PhysicalFootprintReader = (
   request: Omit<PhysicalFootprintRequest, 'tournamentId'>,
 ) => Promise<PhysicalFootprintRead>;
 
+/** claimTournaments' answer: the tournaments refused because this process was deposed after the command arrived. */
+export interface ClaimResult {
+  refused?: string[];
+}
+
 export interface ITournamentStorage {
   /** Present only for an opted-in tournament. A fallback result requires a whole-record read. */
   readerForTournament?(tournamentId: string): PhysicalFootprintReader | undefined;
@@ -115,8 +120,15 @@ export interface ITournamentStorage {
    * Take ownership of these tournaments BEFORE reading them for a write (CFS_OWNER_EPOCH_GRANTS; a no-op when grants
    * are off). A write committed by another process after the claim is fenced; one committed before it is in the read.
    * Called inside the tournament lock and outside any command transaction.
+   *
+   * `receivedAt` (performance.now() when the command arrived, before it waited for the lock) lets a deposed process
+   * refuse the commands it queued before it was fenced: they were routed to it under the old placement, and claiming
+   * for them would take the tournament back from the new owner (the ownership bounce). Nothing is claimed for a refused
+   * command; the caller answers it as fenced, and the client's resend goes to the owner placement now names. A command
+   * that arrives after the fence claims as usual (placement moved the tournament back). Without `receivedAt` (an admin
+   * move) nothing is refused.
    */
-  claimTournaments?(tournamentIds: string[]): Promise<void>;
+  claimTournaments?(tournamentIds: string[], options?: { receivedAt?: number }): Promise<ClaimResult | void>;
 
   /**
    * Save a tournament read partly by an authoritative `readerForTournament` read: its shell, the draws it loaded and

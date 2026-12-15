@@ -6,6 +6,7 @@ import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
 import { footprintRowsPayload, narrowingMisses } from './footprintWrite';
 import { markRecordRevision } from './recordRevision';
 import {
+  ClaimResult,
   FootprintNarrowing,
   FootprintRowScope,
   FootprintSaveBasis,
@@ -60,6 +61,9 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * claimed for each tournament it has written. Empty while grants are off, when every save carries epoch 0.
    */
   private readonly grantedEpochs = new Map<string, number>();
+  // When this process was last fenced on a tournament (performance.now()), until it claims the tournament again.
+  private readonly deposedAt = new Map<string, number>();
+  private readonly queuedRefusals = new Map<string, number>();
 
   private readonly physicalReaders = new Map<string, PhysicalFootprintReader>();
   // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
@@ -311,8 +315,10 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * re-resolve) from "the write failed" (retryable).
    */
   private recordFenceRejection(tournamentId: string, ownerEpoch: number) {
-    // Deposed: forget the grant. A later write claims again, after re-reading the record it writes.
+    // Deposed: forget the grant. A later write claims again, after re-reading the record it writes; a command that was
+    // already queued when this happened is refused instead (claimTournaments).
     this.grantedEpochs.delete(tournamentId);
+    this.deposedAt.set(tournamentId, performance.now());
     const count = (this.fenceRejections.get(tournamentId) ?? 0) + 1;
     this.fenceRejections.set(tournamentId, count);
 
@@ -333,8 +339,38 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * fenced, and the save would replace it. Claiming first closes it: every write committed after the claim is fenced,
    * and every write committed before it is in the read. A no-op with grants off, or for a tournament already held.
    */
-  async claimTournaments(tournamentIds: string[]): Promise<void> {
-    for (const tournamentId of [...new Set(tournamentIds)].filter(Boolean)) await this.epochFor(tournamentId);
+  async claimTournaments(tournamentIds: string[], { receivedAt }: { receivedAt?: number } = {}): Promise<ClaimResult> {
+    const ids = [...new Set(tournamentIds)].filter(Boolean);
+    // A command that arrived before this process was deposed was routed here under the old placement: claiming for it
+    // would fence the new owner, whose next command would claim back, and the two would trade the tournament until
+    // this queue drained. Refuse the whole command, claiming nothing; a tie goes to the resend.
+    if (receivedAt !== undefined && process.env.CFS_OWNER_EPOCH_GRANTS === 'true') {
+      const refused = ids.filter(
+        (id) => !this.grantedEpochs.has(id) && receivedAt <= (this.deposedAt.get(id) ?? -Infinity),
+      );
+      if (refused.length) {
+        for (const id of refused) this.recordQueuedRefusal(id);
+        return { refused };
+      }
+    }
+    for (const tournamentId of ids) {
+      await this.epochFor(tournamentId);
+      this.deposedAt.delete(tournamentId);
+      this.queuedRefusals.delete(tournamentId);
+    }
+    return {};
+  }
+
+  /** Counts commands refused after a deposition, logged at the same milestones as fence rejections. */
+  private recordQueuedRefusal(tournamentId: string) {
+    const count = (this.queuedRefusals.get(tournamentId) ?? 0) + 1;
+    this.queuedRefusals.set(tournamentId, count);
+    const isMilestone = count === 1 || count === 10 || count === 100 || count === 1000 || count % 50 === 0;
+    const message =
+      `DEPOSED (${count}x): refused a command for tournament ${tournamentId} queued before this process was fenced; ` +
+      `it is answered as fenced and resent to the current owner`;
+    if (isMilestone) this.logger.warn(message);
+    else this.logger.debug(message);
   }
 
   /**
