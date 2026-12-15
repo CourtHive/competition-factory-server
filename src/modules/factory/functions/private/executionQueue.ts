@@ -85,10 +85,11 @@ export async function executionQueue(
     const noticeTopics = new Set<string>();
     // Collect cache keys to clear AFTER save to avoid race condition
     // where an HTTP read repopulates the cache with stale data between
-    // cache-clear (during mutation) and save (after mutation).
-    const cacheKeysToDelete: string[] = [];
+    // cache-clear (during mutation) and save (after mutation). A Set: one score raises several notices that each
+    // evict the same tournament- and draw-level keys, and one DEL per key is all the flush needs.
+    const cacheKeysToDelete = new Set<string>();
     const deferredClearCache = {
-      del: (key: string) => cacheKeysToDelete.push(key),
+      del: (key: string) => cacheKeysToDelete.add(key),
       set: services?.cacheManager?.set?.bind(services.cacheManager),
     };
 

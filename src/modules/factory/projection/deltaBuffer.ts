@@ -76,12 +76,31 @@ export function recordPositionAssignments(buffer: DeltaBuffer | undefined, param
 
 // ── MODIFY_MATCHUP → slim result row update (no flatten) ─────────────────────
 
+/**
+ * The fields of a notice's matchUp that its result row reads (`readModel.matchUpResultRow`): status, winning side, the
+ * two score strings, the schedule's date and venue, and the progression edges. The intent is stored as JSONB in
+ * deferred mode, and the notice carries the whole stored matchUp (sides, time items, a TEAM dual's tieMatchUps), none
+ * of which the row reads: the full row set is built from the hydrated draw instead.
+ */
+export function resultFieldsOf(matchUp: any): any {
+  const { matchUpId, matchUpStatus, winningSide, winnerMatchUpId, loserMatchUpId, scheduledDate, venueId } = matchUp;
+  const slim: any = { matchUpId, matchUpStatus, winningSide, winnerMatchUpId, loserMatchUpId, scheduledDate, venueId };
+  if (matchUp.score) {
+    slim.score = { scoreStringSide1: matchUp.score.scoreStringSide1, scoreStringSide2: matchUp.score.scoreStringSide2 };
+  }
+  if (matchUp.schedule) {
+    const { scheduledDate: date, scheduledTime, venueId: scheduledVenueId } = matchUp.schedule;
+    slim.schedule = { scheduledDate: date, scheduledTime, venueId: scheduledVenueId };
+  }
+  return slim;
+}
+
 /** MODIFY_MATCHUP: `{ matchUp, tournamentId, context }`. Record the slim
  *  result — status / winning_side / score — straight from the notice. */
 export function recordMatchUpResult(buffer: DeltaBuffer | undefined, item: any): void {
   if (!buffer) return;
   const tournamentId = tidOf(buffer, item?.tournamentId);
-  const matchUp = item?.matchUp;
+  const matchUp = item?.matchUp?.matchUpId ? resultFieldsOf(item.matchUp) : undefined;
   if (!tournamentId || !matchUp?.matchUpId) return;
   const drawId: string | undefined = item?.drawId || undefined;
   push(
