@@ -132,6 +132,12 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
         g.flattenDraws.set(drawKey(intent.tournamentId, intent.drawId), intent);
         g.touched.add(intent.tournamentId);
         break;
+      case 'flattenTournamentDraws':
+        for (const drawId of tournamentDrawIds(records, intent.tournamentId)) {
+          g.flattenDraws.set(drawKey(intent.tournamentId, drawId), { tournamentId: intent.tournamentId, drawId });
+        }
+        g.touched.add(intent.tournamentId);
+        break;
       case 'republishEvent':
         for (const drawId of eventDrawIds(records, intent.tournamentId, intent.eventId)) {
           g.flattenDraws.set(drawKey(intent.tournamentId, drawId), { tournamentId: intent.tournamentId, drawId });
@@ -206,6 +212,13 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
     }
   }
   return g;
+}
+
+function tournamentDrawIds(records: Record<string, any>, tournamentId: string): string[] {
+  return (records?.[tournamentId]?.events ?? [])
+    .flatMap((event: any) => event?.drawDefinitions ?? [])
+    .map((drawDefinition: any) => drawDefinition?.drawId)
+    .filter(Boolean);
 }
 
 function eventDrawIds(records: Record<string, any>, tournamentId: string, eventId: string): string[] {
@@ -364,7 +377,9 @@ async function flattenDrawDeltas(
       // (once STANDARD, once RUBBER) onto the same match_up_id.
       if (matchUp?.collectionId) continue;
       const rowSet = matchUpRowSetOf(matchUp, { tournamentId, providerId, record, statusCache });
-      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'flattenDraw'));
+      // replace, not only upsert: a flatten raised by a removed result or a removed BYE must clear the competitor rows
+      // of sides that emptied (notice-completeness.spec.ts: feed-in and Curtis removals, a BYE taken out)
+      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'flattenDraw', true));
     }
   }
   return deltas;
@@ -410,7 +425,14 @@ function rowSetDeltas(
     coveredMatchUpIds.add(row.match_up_id);
     deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, topic));
     if (replaceCompetitors)
-      deltas.push(del(tournamentId, TABLE_MATCH_UP_COMPETITORS, { match_up_id: row.match_up_id }, topic));
+      deltas.push(
+        del(
+          tournamentId,
+          TABLE_MATCH_UP_COMPETITORS,
+          { tournament_id: tournamentId, match_up_id: row.match_up_id },
+          topic,
+        ),
+      );
   }
   for (const row of competitorRows) {
     deltas.push(

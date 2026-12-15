@@ -9,6 +9,8 @@ export type ProjectionIntent =
   // drawId (from the notice) lets the producer write the matchUp's full row set from the hydrated draw
   | { kind: 'matchUpResult'; tournamentId: string; matchUp: any; drawId?: string }
   | { kind: 'republishEvent'; tournamentId: string; eventId: string }
+  // Tournament-level policies changed (a round-naming policy renames rounds in every draw): re-flatten every draw.
+  | { kind: 'flattenTournamentDraws'; tournamentId: string }
   | { kind: 'claimPerson'; tournamentId: string; participantId: string; personId: string }
   // A rename fans out to every competitor row carrying that participant's name.
   // `match_up_competitors.participant_name` is otherwise written ONLY by the

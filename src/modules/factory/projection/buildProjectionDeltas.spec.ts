@@ -53,6 +53,8 @@ describe('buildProjectionDeltas', () => {
       'upsert:tournaments',
       'upsert:tournament_discovery',
       'upsert:match_ups',
+      // a flatten replaces each matchUp's competitor rows, so a side that emptied leaves none
+      'delete:match_up_competitors',
       'upsert:match_up_competitors',
       'upsert:match_up_competitors',
     ]);
@@ -432,8 +434,17 @@ describe('buildProjectionDeltas', () => {
       ],
       flattenDraw,
     );
-    expect(deltas.some((d) => d.op === 'delete' && d.key?.match_up_id === 'm1')).toBe(false);
+    // the matchUp ROW survives; its competitor rows are replaced (deleted, then written again) by the flatten
+    expect(deltas.some((d) => d.op === 'delete' && d.table === 'match_ups' && d.key?.match_up_id === 'm1')).toBe(false);
     expect(deltas.some((d) => d.op === 'upsert' && d.table === 'match_ups' && d.key?.match_up_id === 'm1')).toBe(true);
+    const competitorDelete = deltas.findIndex(
+      (d) => d.op === 'delete' && d.table === 'match_up_competitors' && d.key?.match_up_id === 'm1',
+    );
+    const competitorUpsert = deltas.findIndex(
+      (d) => d.op === 'upsert' && d.table === 'match_up_competitors' && d.key?.match_up_id === 'm1',
+    );
+    expect(competitorDelete).toBeGreaterThanOrEqual(0);
+    expect(competitorDelete).toBeLessThan(competitorUpsert);
   });
 
   it('deleteMatchUps still deletes a matchUp that was NOT rebuilt this cycle', async () => {

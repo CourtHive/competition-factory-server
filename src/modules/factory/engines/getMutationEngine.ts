@@ -25,6 +25,7 @@ import {
   recordPositionAssignments,
   recordRepublishEvent,
   recordSeeds,
+  recordTournamentPolicies,
   recordTouchTournament,
   recordVenue,
 } from '../projection/deltaBuffer';
@@ -407,6 +408,9 @@ export const subscriptionHandlers = {
 
     for (const [tournamentId, tournamentUpdate] of Object.entries(tournamentUpdates)) {
       recordTouchTournament(requestDeltaBuffer(), tournamentId);
+      // The notice carries only the attributes that changed: `appliedPolicies` means tournament policies did, and a
+      // round-naming policy renames rounds in every draw (notice-completeness.spec.ts).
+      if ((tournamentUpdate as any)?.appliedPolicies) recordTournamentPolicies(requestDeltaBuffer(), tournamentId);
       const { parentOrganisation, ...updates } = tournamentUpdate as any;
       const providerId = parentOrganisation?.organisationId;
       if (providerId) {
