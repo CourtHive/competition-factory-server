@@ -1,5 +1,28 @@
 # Changelog
 
+## [5.2.0](https://github.com/CourtHive/competition-factory-server/compare/v5.1.2...v5.2.0) (2026-12-15)
+
+
+### Features
+
+* **projection:** configurable outbox persistence, unlogged by default, with crash recovery ([#1433](https://github.com/CourtHive/competition-factory-server/issues/1433)) ([dd2017b](https://github.com/CourtHive/competition-factory-server/commit/dd2017b36f01b8d3a037f2f02ebe90fe1c0d9276))
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.3.2 ([#1436](https://github.com/CourtHive/competition-factory-server/issues/1436)) ([9a3ce8b](https://github.com/CourtHive/competition-factory-server/commit/9a3ce8b8efdb710b556dd5202e2ad06032acc98b))
+* **projection:** replace competitor rows on a flatten; re-flatten on tournament policy changes ([#1434](https://github.com/CourtHive/competition-factory-server/issues/1434)) ([7af8eef](https://github.com/CourtHive/competition-factory-server/commit/7af8eef60296f5c31e2f91950659a4dd7ea6cc01))
+* **projection:** write a scored matchUp's competitor rows, so advanced players reach the next round ([#1432](https://github.com/CourtHive/competition-factory-server/issues/1432)) ([782885b](https://github.com/CourtHive/competition-factory-server/commit/782885b6b703b6ea5a9a9f0b54a953a33884d3a0))
+
+
+### Performance
+
+* **projection:** rebuild only the public participant documents a change names ([#1438](https://github.com/CourtHive/competition-factory-server/issues/1438)) ([01ab79c](https://github.com/CourtHive/competition-factory-server/commit/01ab79c89b56834d8045eec42069faa904fa13c5))
+* **projection:** refresh entries per event and per participant, not per tournament ([#1431](https://github.com/CourtHive/competition-factory-server/issues/1431)) ([4eed372](https://github.com/CourtHive/competition-factory-server/commit/4eed3725091d6dbdd50e55d56b15ad671b3dafc6))
+* **projection:** scope draw writes to the structures a draw notice names ([#1435](https://github.com/CourtHive/competition-factory-server/issues/1435)) ([7ca286e](https://github.com/CourtHive/competition-factory-server/commit/7ca286e6a3511195bd064396adf10342e38914a6))
+* **projection:** scope position-assignment flattens to the named structure ([#1437](https://github.com/CourtHive/competition-factory-server/issues/1437)) ([6ca46bc](https://github.com/CourtHive/competition-factory-server/commit/6ca46bc74fcb9856934e15e99d7236f84107ef72))
+* **projection:** slim result intents and send one cache DEL per key per mutation ([#1439](https://github.com/CourtHive/competition-factory-server/issues/1439)) ([91f0e55](https://github.com/CourtHive/competition-factory-server/commit/91f0e55e2449424825703a825d2f7f15e8dc1a82))
+
 ## [5.1.2](https://github.com/CourtHive/competition-factory-server/compare/v5.1.1...v5.1.2) (2026-12-15)
 
 
