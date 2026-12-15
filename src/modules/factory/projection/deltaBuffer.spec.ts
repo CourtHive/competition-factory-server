@@ -53,9 +53,20 @@ describe('deltaBuffer recorders', () => {
     expect(buffer.intents).toHaveLength(0);
   });
 
-  it('recordPositionAssignments records a flatten for the affected draw', () => {
+  it('recordPositionAssignments scopes the flatten to the structure that owns the assignments', () => {
     const buffer = createDeltaBuffer(['t-1']);
     recordPositionAssignments(buffer, [{ tournamentId: 't-1', drawId: 'd1', structureId: 's1' }]);
+    expect(buffer.intents).toContainEqual({
+      kind: 'flattenDraw',
+      tournamentId: 't-1',
+      drawId: 'd1',
+      structureIds: ['s1'],
+    });
+  });
+
+  it('recordPositionAssignments flattens the whole draw when the notice names no structure', () => {
+    const buffer = createDeltaBuffer(['t-1']);
+    recordPositionAssignments(buffer, [{ tournamentId: 't-1', drawId: 'd1' }]);
     expect(buffer.intents).toContainEqual({ kind: 'flattenDraw', tournamentId: 't-1', drawId: 'd1' });
   });
 

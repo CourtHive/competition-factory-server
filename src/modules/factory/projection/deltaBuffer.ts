@@ -55,14 +55,22 @@ export function recordAddDraw(buffer: DeltaBuffer | undefined, params: any[]): v
   }
 }
 
-/** MODIFY_POSITION_ASSIGNMENTS: `{ positionAssignments, tournamentId, drawId, … }`.
- *  Position changes alter WHO is in each matchUp → re-flatten the draw. */
+/** MODIFY_POSITION_ASSIGNMENTS: `{ positionAssignments, tournamentId, drawId, structureId, … }`.
+ *  Position changes alter WHO is in each matchUp of the structure that owns the assignments (a round robin group owns
+ *  its own), so the flatten is scoped to it. A structure the change feeds raises its own notice. Without a
+ *  structureId the whole draw is re-flattened. */
 export function recordPositionAssignments(buffer: DeltaBuffer | undefined, params: any[]): void {
   if (!buffer || !Array.isArray(params)) return;
   for (const item of params) {
     const tournamentId = tidOf(buffer, item?.tournamentId);
     if (!tournamentId || !item?.drawId) continue;
-    push(buffer, { kind: 'flattenDraw', tournamentId, drawId: item.drawId });
+    const structureIds = namedStructureIds(item?.structureId ? [item.structureId] : undefined);
+    push(
+      buffer,
+      structureIds
+        ? { kind: 'flattenDraw', tournamentId, drawId: item.drawId, structureIds }
+        : { kind: 'flattenDraw', tournamentId, drawId: item.drawId },
+    );
   }
 }
 
