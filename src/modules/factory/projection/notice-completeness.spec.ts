@@ -632,9 +632,6 @@ CASES.push({
 //     only); MODIFY_TOURNAMENT_DETAIL maps to `touchTournament` only. Neither re-flattens match_ups.
 //   - a TEAM line-up change: MODIFY_MATCHUP for the dual → slim row; the rubbers' competitor rows are never rebuilt.
 const EXPECTED_DIVERGENCE: Record<string, string[]> = {
-  // Re-flattened (flattenTournamentDraws), but the factory's per-draw read ignored tournament-level policies until the
-  // fix in competition-factory after 8.3.1 (fix/draw-reads-tournament-policies). Un-pin with that factory bump.
-  'attachPolicies (round naming, tournament)': ['match_ups:columns:round_name'],
 };
 
 // Mutations whose rebuild changes no read-model row on this factory build, so conformance is vacuous: measured, not
