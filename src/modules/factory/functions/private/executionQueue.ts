@@ -16,7 +16,7 @@ import {
   partialShardMutationsEnabled,
   recordPartialSaveEvidence,
 } from '../../helpers/executionQueuePartial';
-import { documentRequestTournamentIds } from '../../projection/participantDocumentRequests';
+import { documentRequests } from '../../projection/participantDocumentRequests';
 import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
 import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
@@ -642,13 +642,17 @@ async function flushProjection(args: {
   if (deltaMode() === 'deferred') await requestDeferredDeltas(args);
   else await enqueueInlineDeltas(args);
 
-  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, inside the lock and the
-  // command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
+  // PUBLIC PARTICIPANT DOCUMENTS (W3), in either delta mode: one row per stale tournament, naming the participants
+  // whose documents changed (076), inside the lock and the command's transaction, like a snapshot request. Projection-Producer builds the documents off the lock. Only a
   // participant or policy change requests one, so scoring adds nothing here. Fail-soft.
   const { intents, projectionOutbox, tournamentIds, methods } = args;
   try {
-    const stale = documentRequestTournamentIds({ intents, methods, tournamentIds });
-    if (stale.length) await projectionOutbox.requestParticipantDocuments(stale, 'mutation');
+    const stale = documentRequests({ intents, methods, tournamentIds });
+    if (stale.tournamentIds.length) {
+      await projectionOutbox.requestParticipantDocuments(stale.tournamentIds, 'mutation', {
+        participantIds: stale.participantIds,
+      });
+    }
   } catch (err: any) {
     Logger.error(`Participant document request failed: ${err?.message}`, 'executionQueue');
     // a snapshot span rebuilds every read-model row of the tournament, documents' sources included

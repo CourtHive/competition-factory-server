@@ -1,6 +1,6 @@
-import { documentRequestTournamentIds } from './participantDocumentRequests';
+import { documentRequests } from './participantDocumentRequests';
 
-describe('documentRequestTournamentIds', () => {
+describe('documentRequests', () => {
   const tournamentIds = ['t-1', 't-2'];
 
   it('requests nothing for scoring, draws or schedules', () => {
@@ -10,25 +10,45 @@ describe('documentRequestTournamentIds', () => {
       { kind: 'orderOfPlay', tournamentId: 't-1' },
       { kind: 'touchTournament', tournamentId: 't-1' },
     ];
-    expect(documentRequestTournamentIds({ intents, methods: [{ method: 'setMatchUpStatus' }], tournamentIds })).toEqual(
-      [],
-    );
+    expect(documentRequests({ intents, methods: [{ method: 'setMatchUpStatus' }], tournamentIds })).toEqual({
+      tournamentIds: [],
+      participantIds: {},
+    });
   });
 
-  it('requests each tournament a participant change touched, once', () => {
+  it('names the participants each change named, joined per tournament', () => {
     const intents: any[] = [
-      { kind: 'participants', tournamentId: 't-2' },
-      { kind: 'deleteParticipants', tournamentId: 't-2', participantIds: ['p'] },
-      { kind: 'claimPerson', tournamentId: 't-1', participantId: 'p', personId: 'x' },
+      { kind: 'participants', tournamentId: 't-2', participantIds: ['p-3', 'p-1'] },
+      { kind: 'deleteParticipants', tournamentId: 't-2', participantIds: ['p-2', 'p-1'] },
+      { kind: 'claimPerson', tournamentId: 't-1', participantId: 'p-9', personId: 'x' },
     ];
-    expect(documentRequestTournamentIds({ intents, tournamentIds }).sort()).toEqual(['t-1', 't-2']);
+    const requests = documentRequests({ intents, tournamentIds });
+    expect(requests.tournamentIds.sort()).toEqual(['t-1', 't-2']);
+    expect(requests.participantIds).toEqual({ 't-1': ['p-9'], 't-2': ['p-1', 'p-2', 'p-3'] });
   });
 
-  it('requests every tournament of a call that attaches or removes a policy', () => {
+  it('a participant change that names nobody makes the tournament whole, whatever else named', () => {
+    for (const intents of [
+      [
+        { kind: 'participants', tournamentId: 't-1', participantIds: ['p-1'] },
+        { kind: 'participants', tournamentId: 't-1' },
+      ],
+      [
+        { kind: 'participants', tournamentId: 't-1' },
+        { kind: 'participants', tournamentId: 't-1', participantIds: ['p-1'] },
+      ],
+    ] as any[]) {
+      const requests = documentRequests({ intents, tournamentIds });
+      expect(requests).toEqual({ tournamentIds: ['t-1'], participantIds: {} });
+    }
+  });
+
+  it('requests every tournament of a call that attaches or removes a policy, each as a whole', () => {
+    const intents: any[] = [{ kind: 'participants', tournamentId: 't-1', participantIds: ['p-1'] }];
     for (const method of ['attachPolicies', 'removePolicy']) {
-      expect(documentRequestTournamentIds({ intents: [], methods: [{ method }], tournamentIds })).toEqual(
-        tournamentIds,
-      );
+      const requests = documentRequests({ intents, methods: [{ method }], tournamentIds });
+      expect(requests.tournamentIds.sort()).toEqual(tournamentIds);
+      expect(requests.participantIds).toEqual({});
     }
   });
 });

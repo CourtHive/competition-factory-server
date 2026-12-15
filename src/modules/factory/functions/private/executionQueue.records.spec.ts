@@ -136,7 +136,10 @@ it("requests the tournament's public participant documents when a participant ch
   );
 
   expect(result.success).toBe(true);
-  expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+  // the request names the participant the notice named, so only that document is rebuilt
+  expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation', {
+    participantIds: { [tournamentId]: [participant.participantId] },
+  });
 });
 
 describe('PROJECTION_DELTA_MODE=deferred', () => {
@@ -206,7 +209,9 @@ describe('PROJECTION_DELTA_MODE=deferred', () => {
     );
     expect(result.success).toBe(true);
     expect(projectionOutbox.requestDeltas).toHaveBeenCalledTimes(1);
-    expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation');
+    expect(projectionOutbox.requestParticipantDocuments).toHaveBeenCalledWith([tournamentId], 'mutation', {
+      participantIds: { [tournamentId]: [participant.participantId] },
+    });
   });
 
   it('requests a snapshot repair when the intents cannot be recorded', async () => {

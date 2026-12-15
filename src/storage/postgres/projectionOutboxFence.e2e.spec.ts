@@ -70,6 +70,7 @@ d('projection outbox fence and chunking (real Postgres)', () => {
     await pool.query(`CREATE TABLE IF NOT EXISTS projection_document_requests (
       tournament_id TEXT PRIMARY KEY, requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), source TEXT,
       attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT)`);
+    await pool.query(readFileSync(join(__dirname, 'migrations', '076-projection-document-request-scope.sql'), 'utf8'));
     await pool.query(`CREATE TABLE IF NOT EXISTS projection_queue (
       seq BIGSERIAL PRIMARY KEY, tournament_id TEXT, op TEXT, table_name TEXT, row_key JSONB, row_data JSONB,
       topic TEXT, created_at TIMESTAMPTZ DEFAULT NOW(), snapshot_id TEXT)`);
@@ -332,6 +333,36 @@ d('projection outbox fence and chunking (real Postgres)', () => {
       const requests = await pending();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ tournamentId: 't-1', source: 'factory-save', attempts: 0 });
+    });
+
+    // 076: a request names its participants; a burst joins the names, and a whole-tournament request absorbs them
+    it('joins the participants a burst of requests named', async () => {
+      await outbox.requestParticipantDocuments(['t-1'], 'mutation', { participantIds: { 't-1': ['p-2', 'p-1'] } });
+      await outbox.requestParticipantDocuments(['t-1'], 'mutation', { participantIds: { 't-1': ['p-3', 'p-1'] } });
+
+      const [request] = await pending();
+      expect([...(request.participantIds ?? [])].sort()).toEqual(['p-1', 'p-2', 'p-3']);
+    });
+
+    it('a whole-tournament request absorbs a named one, whichever arrives first', async () => {
+      for (const order of [
+        [{ 't-1': ['p-1'] }, undefined],
+        [undefined, { 't-1': ['p-1'] }],
+      ]) {
+        await pool.query('TRUNCATE projection_document_requests');
+        for (const participantIds of order) {
+          await outbox.requestParticipantDocuments(['t-1'], 'mutation', participantIds ? { participantIds } : {});
+        }
+        const [request] = await pending();
+        expect(request.participantIds).toBeUndefined();
+      }
+    });
+
+    it('a tournament the request does not name participants for is requested whole', async () => {
+      await outbox.requestParticipantDocuments(['t-1', 't-2'], 'mutation', { participantIds: { 't-2': ['p-1'] } });
+      const requests = await outbox.pendingParticipantDocumentRequests(10);
+      const byTournament = Object.fromEntries(requests.map((r) => [r.tournamentId, r.participantIds]));
+      expect(byTournament).toEqual({ 't-1': undefined, 't-2': ['p-1'] });
     });
 
     it('is separate from snapshot requests', async () => {
