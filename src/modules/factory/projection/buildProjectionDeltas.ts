@@ -59,6 +59,12 @@ export interface BuildDeltasArgs {
   // hydrated (in-context) matchUps of ONE draw. Injected so the engine specifics
   // stay in executionQueue and this module is purely testable.
   flattenDraw: (tournamentId: string, drawId: string) => Promise<any[]>;
+  // Write a changed matchUp's full row set (its competitor rows too) rather than the result row alone: the competitor
+  // rows of the matchUp a score moves a player into change with the score. It needs a flatten of the draw, so only a
+  // caller holding the WHOLE record asks for it: Projection-Producer, which reads the stored record. The inline flush
+  // can hold a partial record, on which the factory refuses the draw flatten (allDrawMatchUps declares no footprint),
+  // so it keeps the result row until that footprint is declared.
+  resultRowSets?: boolean;
 }
 
 // Grouped, de-duplicated intents.
@@ -425,8 +431,8 @@ function rowSetDeltas(
  * consolation structure), raise MODIFY_MATCHUP. Its full row set is written from the hydrated draw — the match_ups row
  * and its competitor rows — because the competitors of the next round's matchUp change with the score: a result row
  * alone would leave that matchUp without its players until something re-flattened the whole draw. Each draw is
- * flattened once per batch however many of its matchUps scored. An intent without a drawId (recorded before the drawId
- * rode it) still writes the result row alone.
+ * flattened once per batch however many of its matchUps scored. Only with `resultRowSets` (a caller holding the whole
+ * record); otherwise, and for an intent without a drawId (recorded before the drawId rode it), the result row alone.
  */
 async function resultDeltas(
   g: Grouped,
@@ -439,7 +445,7 @@ async function resultDeltas(
   const resultRowOnly: { tournamentId: string; matchUp: any }[] = [];
   for (const result of g.matchUpResults.values()) {
     if (coveredMatchUpIds.has(result.matchUp.matchUpId)) continue; // already fully built by a flatten
-    if (!result.drawId) {
+    if (!args.resultRowSets || !result.drawId) {
       resultRowOnly.push(result);
       continue;
     }
