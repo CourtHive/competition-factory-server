@@ -74,7 +74,7 @@ interface Grouped {
   orderOfPlay: Set<string>; // tournamentIds needing an order-of-play publish-state refresh
   schedulingProfiles: Map<string, any[]>; // tournamentId → the scheduling plan to re-project
   participantPublish: Set<string>; // tournamentIds needing a participant-list publish-state refresh
-  matchUpResults: Map<string, { tournamentId: string; matchUp: any }>; // matchUpId → latest
+  matchUpResults: Map<string, { tournamentId: string; matchUp: any; drawId?: string }>; // matchUpId → latest
   venues: Map<string, { tournamentId: string; venue: any }>; // venueId → venue
   deleteVenues: { tournamentId: string; venueId: string }[];
   deleteDraws: { tournamentId: string; drawId: string }[];
@@ -133,7 +133,11 @@ function group(intents: ProjectionIntent[], records: Record<string, any>): Group
         g.touched.add(intent.tournamentId);
         break;
       case 'matchUpResult':
-        g.matchUpResults.set(intent.matchUp.matchUpId, { tournamentId: intent.tournamentId, matchUp: intent.matchUp });
+        g.matchUpResults.set(intent.matchUp.matchUpId, {
+          tournamentId: intent.tournamentId,
+          matchUp: intent.matchUp,
+          drawId: intent.drawId,
+        });
         break;
       case 'touchTournament':
         g.touched.add(intent.tournamentId);
@@ -353,42 +357,122 @@ async function flattenDrawDeltas(
       // its TEAM parent below, so processing it here too would double-project it
       // (once STANDARD, once RUBBER) onto the same match_up_id.
       if (matchUp?.collectionId) continue;
-      // publish INTENT + embargo resolve per-matchUp through the structure/stage/
-      // draw cascade (embargo is stored, never collapsed into a visible flag).
-      const status = eventPublishStatus(record, statusCache, matchUp?.eventId);
-      const { published, embargo, scheduleEmbargo } = resolveMatchUpPublishState(
-        status,
-        matchUp?.drawId,
-        matchUp?.structureId,
-        matchUp?.stage,
-        matchUp?.roundNumber,
-      );
-      const ctx: MatchUpRowContext = { tournamentId, providerId, published, embargo, scheduleEmbargo };
-      const { matchUpRows, competitorRows } = matchUpRowSet(matchUp, ctx);
-      for (const row of matchUpRows) {
-        coveredMatchUpIds.add(row.match_up_id);
-        deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, 'flattenDraw'));
-      }
-      for (const row of competitorRows) {
-        deltas.push(
-          upsert(
-            tournamentId,
-            TABLE_MATCH_UP_COMPETITORS,
-            { match_up_id: row.match_up_id, side_number: row.side_number, competitor_index: row.competitor_index },
-            row,
-            'flattenDraw',
-          ),
-        );
-      }
+      const rowSet = matchUpRowSetOf(matchUp, { tournamentId, providerId, record, statusCache });
+      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'flattenDraw'));
     }
   }
   return deltas;
 }
 
-function resultDeltas(g: Grouped, records: Record<string, any>, coveredMatchUpIds: Set<string>): ProjectionDelta[] {
+/** A hydrated (in-context) matchUp's rows: its match_ups row(s) and competitor rows, with its publish state resolved. */
+function matchUpRowSetOf(
+  matchUp: any,
+  {
+    tournamentId,
+    providerId,
+    record,
+    statusCache,
+  }: { tournamentId: string; providerId?: string; record: any; statusCache: Map<string, any> },
+) {
+  // publish INTENT + embargo resolve per-matchUp through the structure/stage/
+  // draw cascade (embargo is stored, never collapsed into a visible flag).
+  const status = eventPublishStatus(record, statusCache, matchUp?.eventId);
+  const { published, embargo, scheduleEmbargo } = resolveMatchUpPublishState(
+    status,
+    matchUp?.drawId,
+    matchUp?.structureId,
+    matchUp?.stage,
+    matchUp?.roundNumber,
+  );
+  const ctx: MatchUpRowContext = { tournamentId, providerId, published, embargo, scheduleEmbargo };
+  return matchUpRowSet(matchUp, ctx);
+}
+
+/**
+ * Deltas for a row set. With `replaceCompetitors`, each matchUp's competitor rows are deleted before the survivors
+ * are written, so a side that emptied (a result removed, a winner taken back out of the next round) leaves no row.
+ */
+function rowSetDeltas(
+  tournamentId: string,
+  { matchUpRows, competitorRows }: { matchUpRows: any[]; competitorRows: any[] },
+  coveredMatchUpIds: Set<string>,
+  topic: string,
+  replaceCompetitors = false,
+): ProjectionDelta[] {
   const deltas: ProjectionDelta[] = [];
-  for (const { tournamentId, matchUp } of g.matchUpResults.values()) {
-    if (coveredMatchUpIds.has(matchUp.matchUpId)) continue; // already fully built by a flatten
+  for (const row of matchUpRows) {
+    coveredMatchUpIds.add(row.match_up_id);
+    deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, topic));
+    if (replaceCompetitors)
+      deltas.push(del(tournamentId, TABLE_MATCH_UP_COMPETITORS, { match_up_id: row.match_up_id }, topic));
+  }
+  for (const row of competitorRows) {
+    deltas.push(
+      upsert(
+        tournamentId,
+        TABLE_MATCH_UP_COMPETITORS,
+        { match_up_id: row.match_up_id, side_number: row.side_number, competitor_index: row.competitor_index },
+        row,
+        topic,
+      ),
+    );
+  }
+  return deltas;
+}
+
+/**
+ * A scored matchUp, and every matchUp a score moves a participant into (a winner advancing, a loser fed into a
+ * consolation structure), raise MODIFY_MATCHUP. Its full row set is written from the hydrated draw — the match_ups row
+ * and its competitor rows — because the competitors of the next round's matchUp change with the score: a result row
+ * alone would leave that matchUp without its players until something re-flattened the whole draw. Each draw is
+ * flattened once per batch however many of its matchUps scored. An intent without a drawId (recorded before the drawId
+ * rode it) still writes the result row alone.
+ */
+async function resultDeltas(
+  g: Grouped,
+  args: BuildDeltasArgs,
+  coveredMatchUpIds: Set<string>,
+): Promise<ProjectionDelta[]> {
+  const deltas: ProjectionDelta[] = [];
+  const records = args.tournamentRecords;
+  const byDraw = new Map<string, { tournamentId: string; drawId: string; matchUps: any[] }>();
+  const resultRowOnly: { tournamentId: string; matchUp: any }[] = [];
+  for (const result of g.matchUpResults.values()) {
+    if (coveredMatchUpIds.has(result.matchUp.matchUpId)) continue; // already fully built by a flatten
+    if (!result.drawId) {
+      resultRowOnly.push(result);
+      continue;
+    }
+    const key = drawKey(result.tournamentId, result.drawId);
+    const draw = byDraw.get(key) ?? { tournamentId: result.tournamentId, drawId: result.drawId, matchUps: [] };
+    draw.matchUps.push(result.matchUp);
+    byDraw.set(key, draw);
+  }
+  for (const { tournamentId, drawId, matchUps } of byDraw.values()) {
+    const hydrated = (await args.flattenDraw(tournamentId, drawId)) ?? [];
+    const record = records?.[tournamentId];
+    const drawDefinition = (record?.events ?? [])
+      .flatMap((event: any) => event?.drawDefinitions ?? [])
+      .find((d: any) => d?.drawId === drawId);
+    if (drawDefinition) applyProgressionEdges({ drawDefinitions: [drawDefinition], matchUps: hydrated });
+    const byId = new Map(hydrated.map((m: any) => [m?.matchUpId, m]));
+    const providerId = providerIdOf(records, tournamentId);
+    const statusCache = new Map<string, any>();
+    for (const scored of matchUps) {
+      let target: any = byId.get(scored.matchUpId);
+      // a rubber is projected through its TEAM matchUp, as the flatten does
+      if (target?.collectionId) target = byId.get(target.matchUpTieId);
+      if (!target) {
+        resultRowOnly.push({ tournamentId, matchUp: scored });
+        continue;
+      }
+      if (coveredMatchUpIds.has(target.matchUpId)) continue;
+      const rowSet = matchUpRowSetOf(target, { tournamentId, providerId, record, statusCache });
+      deltas.push(...rowSetDeltas(tournamentId, rowSet, coveredMatchUpIds, 'modifyMatchUp', true));
+    }
+  }
+  for (const { tournamentId, matchUp } of resultRowOnly) {
+    if (coveredMatchUpIds.has(matchUp.matchUpId)) continue;
     const row = matchUpResultRow(matchUp, tournamentId, providerIdOf(records, tournamentId));
     coveredMatchUpIds.add(row.match_up_id); // a re-scored matchUp must not be deleted this cycle
     deltas.push(upsert(tournamentId, TABLE_MATCH_UPS, { match_up_id: row.match_up_id }, row, 'modifyMatchUp'));
@@ -799,6 +883,7 @@ export async function buildProjectionDeltas(args: BuildDeltasArgs): Promise<Proj
   const coveredMatchUpIds = new Set<string>();
 
   const flatten = await flattenDrawDeltas(g, args, coveredMatchUpIds);
+  const results = await resultDeltas(g, args, coveredMatchUpIds);
 
   return [
     ...tournamentDeltas(g, args.tournamentRecords),
@@ -813,7 +898,7 @@ export async function buildProjectionDeltas(args: BuildDeltasArgs): Promise<Proj
     ...participantPublishDeltas(g, args.tournamentRecords),
     ...venueDeltas(g, args.tournamentRecords),
     ...flatten,
-    ...resultDeltas(g, args.tournamentRecords, coveredMatchUpIds),
+    ...results,
     ...entryDeltas(g, args.tournamentRecords),
     ...claimDeltas(g),
     // after `flatten`: when both fire the flatten already wrote the correct name, and

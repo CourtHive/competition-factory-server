@@ -75,7 +75,13 @@ export function recordMatchUpResult(buffer: DeltaBuffer | undefined, item: any):
   const tournamentId = tidOf(buffer, item?.tournamentId);
   const matchUp = item?.matchUp;
   if (!tournamentId || !matchUp?.matchUpId) return;
-  push(buffer, { kind: 'matchUpResult', tournamentId, matchUp });
+  const drawId: string | undefined = item?.drawId || undefined;
+  push(
+    buffer,
+    drawId
+      ? { kind: 'matchUpResult', tournamentId, matchUp, drawId }
+      : { kind: 'matchUpResult', tournamentId, matchUp },
+  );
 }
 
 // ── tournament detail / participants / publish ──────────────────────────────
