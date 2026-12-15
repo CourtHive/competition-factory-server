@@ -15,6 +15,11 @@ import { attachPoolErrorHandler } from './storage/pool-error-handler';
 import { Logger } from '@nestjs/common';
 import { hostname } from 'node:os';
 import { Pool } from 'pg';
+import {
+  outboxPersistenceSetting,
+  reconcileOutboxPersistence,
+  recoverFromCrash,
+} from './storage/postgres/outboxPersistence';
 
 /**
  * Projection-Producer: builds, in its own process so the build never runs on CFS's event loop,
@@ -69,7 +74,17 @@ async function run() {
 
   const lockClient = await holdSingletonLock(pool);
   if (!lockClient) return;
-  logger.log(`started (poll ${POLL_MS} ms, batch ${BATCH})`);
+
+  // Under the lock, so one producer sets the outbox's persistence and one recovers a crash. A bad setting or a refused
+  // switch stops the producer: running with the outbox in a state the operator did not choose would be silent.
+  const persistence = outboxPersistenceSetting();
+  const switched = await reconcileOutboxPersistence(pool, persistence);
+  if (switched.length) logger.warn(`READ_MODEL_TABLES=${persistence}: set ${switched.join(', ')} ${persistence}`);
+  const recovered = await recoverFromCrash(pool);
+  if (recovered !== undefined) {
+    logger.warn(`the outbox was emptied by a crash: requested a rebuild of ${recovered} tournament(s), new epoch`);
+  }
+  logger.log(`started (poll ${POLL_MS} ms, batch ${BATCH}, outbox ${persistence})`);
 
   while (!stopping) {
     try {

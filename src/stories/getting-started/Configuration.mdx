@@ -60,6 +60,31 @@ All configuration is via environment variables in the `.env` file. The server us
   </tbody>
 </table>
 
+### Read-model storage
+
+<table>
+  <thead>
+    <tr><th style={{ textAlign: 'left' }}>Variable</th><th style={{ textAlign: 'left' }}>Default</th><th style={{ textAlign: 'left' }}>Description</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>READ_MODEL_TABLES</code></td><td><code>unlogged</code></td><td>Whether the projection outbox (<code>projection_queue</code>) is written to the WAL: <code>unlogged</code> or <code>logged</code>. Read by Projection-Producer at start.</td></tr>
+  </tbody>
+</table>
+
+The outbox holds derived data: every row can be rebuilt from the stored tournament records. As an `unlogged` table it
+writes no WAL, which under a scoring load removed most of the WAL the read model costs. In return:
+
+- **A crash empties it.** Projection-Producer finds its sentinel row gone at its next start, requests a snapshot and the
+  public participant documents of every tournament, and writes a new epoch. courthive-query sees the new epoch, resets
+  its cursor and applies the rebuild. Until the rebuild completes, the read model lags the tournament records.
+- **Streaming replicas and physical base backups do not carry its contents.**
+
+Choose `logged` for a deployment that wants every table crash-safe and replicated. courthive-query follows the outbox
+by default, so its read-model tables are unlogged exactly when the outbox is.
+
+Changing the setting takes effect at Projection-Producer's next start. The switch rewrites the table under an exclusive
+lock, and switching to `logged` writes the whole table to the WAL, so change it in a maintenance window.
+
 ## CMX operator reads and scores
 
 Set `OPERATOR_MATCH_ENABLED=true` on a CFS instance serving the CMX candidate. The default is off.
