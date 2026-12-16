@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.3.0](https://github.com/CourtHive/competition-factory-server/compare/v5.2.0...v5.3.0) (2026-12-16)
+
+
+### Features
+
+* **routing:** a tournament's dates outrank its activity when choosing a pool ([#1446](https://github.com/CourtHive/competition-factory-server/issues/1446)) ([17e18d9](https://github.com/CourtHive/competition-factory-server/commit/17e18d977fd86dbefca2687f4a60824f54a6d3c5))
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.4.0 ([#1448](https://github.com/CourtHive/competition-factory-server/issues/1448)) ([169b356](https://github.com/CourtHive/competition-factory-server/commit/169b356fe7d0db8b2779afb11b9cc0bdb187dc9f))
+* **routing:** a deposed process refuses the commands it queued before it was fenced ([#1445](https://github.com/CourtHive/competition-factory-server/issues/1445)) ([fb8ac25](https://github.com/CourtHive/competition-factory-server/commit/fb8ac2576e45c955c8c455d8c93c97cb42ac8c75))
+* **routing:** keep each active tournament on the process that owns it ([#1447](https://github.com/CourtHive/competition-factory-server/issues/1447)) ([10eee65](https://github.com/CourtHive/competition-factory-server/commit/10eee65bc982ee35302a5669e01fa0256b561f3a))
+
+
+### Performance
+
+* **projection:** index projection_queue snapshot markers by snapshotId ([#1443](https://github.com/CourtHive/competition-factory-server/issues/1443)) ([2e8cf72](https://github.com/CourtHive/competition-factory-server/commit/2e8cf72a5b3b23fc030d7a882c1a1b5942d3f61e))
+
 ## [5.2.0](https://github.com/CourtHive/competition-factory-server/compare/v5.1.2...v5.2.0) (2026-12-15)
 
 
