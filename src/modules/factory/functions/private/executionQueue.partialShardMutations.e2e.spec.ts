@@ -1,5 +1,7 @@
 import { partialShardMutationStats, resetPartialShardMutationStats } from '../../helpers/executionQueuePartial';
 import { PostgresProjectionOutboxStorage } from 'src/storage/postgres/postgres-projection-outbox.storage';
+import { MutationServicesService } from 'src/modules/mutation-services/mutation-services.service';
+import { SnapshotProjectionService } from 'src/modules/factory/projection/snapshot-projection.service';
 import { installDualWriteLayout, setDualWriteLayout } from 'src/storage/postgres/testing/dualWriteLayout';
 import { PostgresParticipationStorage } from 'src/storage/postgres/postgres-participation.storage';
 import { commandFingerprint, CommandReceipts } from 'src/storage/postgres/commandReceipts';
@@ -8,8 +10,10 @@ import { PostgresCalendarStorage } from 'src/storage/postgres/postgres-calendar.
 import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
 import { PostgresProviderStorage } from 'src/storage/postgres/postgres-provider.storage';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
+import { FactoryService } from 'src/modules/factory/factory.service';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
 import { mocksEngine, tournamentEngine } from 'competition-factory';
+import { SUPER_ADMIN } from 'src/common/constants/roles';
 import { executionQueue } from './executionQueue';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -158,6 +162,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       '069-write-tournament-footprint',
       '070-write-tournament-rows',
       '071-shard-participants-row',
+      '079-tournament-updated-at-advances',
     ])
       await pool.query(
         await readFile(join(__dirname, '../../../../storage/postgres/migrations', `${name}.sql`), 'utf8'),
@@ -542,6 +547,104 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         ),
       );
       expect((await settled()).drift).toEqual([]);
+    });
+  });
+
+  /**
+   * OFFLINE SYNC (scaling item 1.6). A client that read the tournament at S0 goes offline. Meanwhile a mutation moves
+   * the tournament to S1, written partially (only the rows it loaded) on a sharded tournament. The client's whole-record
+   * save based on S0 must be refused (409) and leave every row as the mutation left it; a save based on S1 is accepted.
+   * The same body runs on a document tournament, and with narrowed writes.
+   */
+  describe('offline sync: a stale whole-record save after a mutation', () => {
+    const USER = { roles: [SUPER_ADMIN], email: 'sa@test.com', userId: 'offline-client' };
+    const serverUpdatedAt = async () =>
+      ((await facade.fetchTournamentUpdatedAt({ tournamentId })) as any).serverUpdatedAt as string;
+    const wholeRecord = async () =>
+      structuredClone(
+        ((await facade.fetchTournamentRecords({ tournamentIds: [tournamentId] })) as any).tournamentRecords[
+          tournamentId
+        ],
+      );
+    function wholeSave(tournamentRecord: any, expected: string) {
+      const service = new FactoryService(
+        facade,
+        new SnapshotProjectionService(projectionOutbox),
+        new MutationServicesService(projectionOutbox, { record: vi.fn(), isEnabled: false } as any, commandReceipts),
+        { getAssignedRoles: vi.fn().mockResolvedValue(new Map()) } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        new PostgresProviderStorage(pool),
+      );
+      return service.saveTournamentRecords(
+        { tournamentRecord, expectedServerUpdatedAt: { [tournamentId]: expected } },
+        USER,
+      );
+    }
+    const matchUpStatus = (record: any) =>
+      record.events
+        .flatMap((e) => e.drawDefinitions)
+        .flatMap((d) => d.structures.flatMap((s) => s.matchUps))
+        .find((m) => m.matchUpId === matchUpId)?.matchUpStatus;
+
+    const cases: [string, 'sharded' | 'document', boolean, Narrowing][] = [
+      ['a sharded tournament, written partially', 'sharded', true, 'off'],
+      ['a sharded tournament, narrowed writes in shadow', 'sharded', true, 'shadow'],
+      ['a sharded tournament, narrowed writes', 'sharded', true, 'on'],
+      ['a document tournament', 'document', false, 'off'],
+    ];
+    it.each(cases)('%s', async (_name, layout, partial, narrowing) => {
+      configure(partial, narrowing);
+      await prepare(layout);
+      const s0 = await serverUpdatedAt();
+      const offline = await wholeRecord();
+      offline.tournamentName = 'Edited offline';
+
+      const ack: any = await execute(command([score()]));
+      expect(ack.success).toBe(true);
+      expect(partialShardMutationStats().partial).toBe(partial ? 1 : 0);
+      const s1 = await serverUpdatedAt();
+      expect(s1).not.toBe(s0);
+      const afterMutation = await settled();
+      expect(matchUpStatus(afterMutation.parent.data)).toBe('COMPLETED');
+
+      await expect(wholeSave(offline, s0)).rejects.toMatchObject({ status: 409 });
+      const afterRefusal = await settled();
+      expect(afterRefusal.parent).toEqual(afterMutation.parent);
+      expect(afterRefusal.matchUpIndex).toEqual(afterMutation.matchUpIndex);
+      expect(afterRefusal.participation).toEqual(afterMutation.participation);
+      expect(await serverUpdatedAt()).toBe(s1);
+
+      const current = await wholeRecord();
+      current.tournamentName = 'Edited after sync';
+      const saved: any = await wholeSave(current, s1);
+      expect(saved.success).toBe(true);
+      const final = (await settled()).parent.data;
+      expect(final.tournamentName).toBe('Edited after sync');
+      expect(matchUpStatus(final)).toBe('COMPLETED');
+      expect((await settled()).drift).toEqual([]);
+    });
+
+    it('refuses the stale save when the mutation lands in the same millisecond as the read', async () => {
+      configure(true, 'on');
+      await prepare('sharded');
+      // The row's time ahead of the clock: the mutation's NOW() falls before the millisecond the client read.
+      await peer.query(
+        "UPDATE tournaments SET updated_at = date_trunc('milliseconds', NOW()) + interval '1 minute' WHERE tournament_id=$1",
+        [tournamentId],
+      );
+      const s0 = await serverUpdatedAt();
+      const offline = await wholeRecord();
+      offline.tournamentName = 'Edited offline';
+
+      expect(((await execute(command([score()]))) as any).success).toBe(true);
+      expect(partialShardMutationStats().partial).toBe(1);
+      const s1 = await serverUpdatedAt();
+      expect(Date.parse(s1) - Date.parse(s0)).toBe(1);
+
+      await expect(wholeSave(offline, s0)).rejects.toMatchObject({ status: 409 });
+      expect(matchUpStatus((await settled()).parent.data)).toBe('COMPLETED');
     });
   });
 });
