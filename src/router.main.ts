@@ -17,7 +17,7 @@ import { Pool } from 'pg';
  * - pass-through (`CFS_ROUTER_UPSTREAMS`, R0): every request and socket goes to the first entry, so the only thing it
  *   adds is the hop, which R0 measures (§10, decision 4).
  * - pools (`CFS_ROUTER_POOLS`, R4): each request goes to its tournament's pool (the placement table in Postgres, the
- *   activity latch, the dates) and to the process placed for it within the pool (`poolRouter.ts`). Placement changes
+ *   dates, and activity for a tournament without usable dates) and to the process placed for it within the pool (`poolRouter.ts`). Placement changes
  *   are announced on Redis (`REDIS_URL`). Run pools with CFS_OWNER_EPOCH_GRANTS=true on every CFS process: a hand-off
  *   is safe because the new owner's first write fences the old one.
  *

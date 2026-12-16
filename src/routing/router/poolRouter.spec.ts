@@ -86,14 +86,18 @@ const archived = (id: string): TournamentFacts => ({ tournamentId: id, startDate
 const upcoming = (id: string): TournamentFacts => ({ tournamentId: id, startDate: day(30), endDate: day(32) });
 
 describe('PoolRouter: which pool', () => {
-  it('routes by the date class, the latch and the override rows', async () => {
+  it('routes by the date class, then activity for an undated tournament, and by the override rows', async () => {
     const { router, source } = setup();
     source.add(live('L'));
     source.add(archived('A'));
     source.add(upcoming('F'));
     source.add(archived('ACTIVE'));
+    source.add(upcoming('BUILDING'));
+    source.add({ tournamentId: 'UNDATED' });
     source.add(archived('PINNED'));
     source.activity.set('ACTIVE', { lastMutationAt: NOW - HOUR });
+    source.activity.set('BUILDING', { lastMutationAt: NOW - HOUR });
+    source.activity.set('UNDATED', { lastMutationAt: NOW - HOUR });
     source.pin('PINNED', 'future');
     await router.start();
     await router.stop();
@@ -101,11 +105,14 @@ describe('PoolRouter: which pool', () => {
     expect(poolOf(await route(router, 'L'))).toBe('present');
     expect(poolOf(await route(router, 'A'))).toBe('past');
     expect(poolOf(await route(router, 'F'))).toBe('future');
-    expect(poolOf(await route(router, 'ACTIVE'))).toBe('present');
+    // Dates outrank activity: a completed tournament being corrected stays in past, one being built in future.
+    expect(poolOf(await route(router, 'ACTIVE'))).toBe('past');
+    expect(poolOf(await route(router, 'BUILDING'))).toBe('future');
+    expect(poolOf(await route(router, 'UNDATED'))).toBe('present');
     expect(poolOf(await route(router, 'PINNED'))).toBe('future');
     // A tournament with no row at all: unknown dates, present (fail toward live).
     expect(poolOf(await route(router, 'NOWHERE'))).toBe('present');
-    expect(router.snapshot().routed.byRule).toMatchObject({ date: 4, activity: 1, override: 1 });
+    expect(router.snapshot().routed.byRule).toMatchObject({ date: 6, activity: 1, override: 1 });
   });
 
   it('a pool that is not configured, or has no live process, falls back to present', async () => {
