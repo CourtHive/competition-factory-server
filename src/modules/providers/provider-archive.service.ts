@@ -27,6 +27,7 @@ import { Pool } from 'pg';
 import fs from 'fs/promises';
 import path from 'path';
 
+import { unreadableRecordStub } from 'src/storage/tournament-storage.service';
 import { placeShardedRecords } from 'src/storage/postgres/tournamentRows';
 import { AmsPoliciesClient } from './ams-policies-client.service';
 import { PG_POOL } from 'src/storage/postgres/postgres.config';
@@ -171,6 +172,17 @@ export class ProviderArchiveService {
       [provider.providerId],
     );
     await placeShardedRecords(this.pool, tournaments.rows);
+    // A row whose record cannot be read (data NULL and no shell) is archived as its identity, marked, so a revive
+    // restores a tournament that says what happened to it rather than a row with no record at all.
+    for (const row of tournaments.rows) {
+      if (row.data) continue;
+      this.logger.warn(`provider ${provider.providerId}: tournament ${row.tournament_id} has no readable record`);
+      row.data = unreadableRecordStub(row.tournament_id, {
+        providerId: row.provider_id ?? undefined,
+        startDate: row.start_date ? String(row.start_date).slice(0, 10) : undefined,
+        endDate: row.end_date ? String(row.end_date).slice(0, 10) : undefined,
+      });
+    }
     const tournamentIds = tournaments.rows.map((r) => r.tournament_id);
     for (const row of tournaments.rows) {
       const rel = path.join('tournaments', `${row.tournament_id}.json`);
