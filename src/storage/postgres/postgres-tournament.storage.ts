@@ -47,10 +47,6 @@ export function expectedFor(expected: Record<string, string | null> | undefined,
 
 export const TOURNAMENT_CHANGED_SINCE_READ = 'Tournament changed since it was read';
 
-// A caller compares `serverUpdatedAt` to the millisecond, so every write moves it on by at least one: two writes in
-// the same millisecond would otherwise look like one, and a save based on the first would overwrite the second.
-const NEXT_UPDATED_AT = `GREATEST(NOW(), date_trunc('milliseconds', tournaments.updated_at) + interval '1 millisecond')`;
-
 const INSERT_TOURNAMENT = `INSERT INTO tournaments (tournament_id, provider_id, tournament_name, start_date, end_date, data, owner_epoch, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`;
 
@@ -61,12 +57,13 @@ const UPSERT_TOURNAMENT = `ON CONFLICT (tournament_id) DO UPDATE SET
          end_date = EXCLUDED.end_date,
          data = EXCLUDED.data,
          owner_epoch = EXCLUDED.owner_epoch,
-         updated_at = ${NEXT_UPDATED_AT}
+         updated_at = NOW()
        WHERE tournaments.owner_epoch <= EXCLUDED.owner_epoch
        RETURNING updated_at`;
 
 // `serverUpdatedAt` is the row's time to the millisecond (the driver drops the microseconds), so the row is compared
-// truncated to the millisecond as well.
+// truncated to the millisecond as well. Migration 079 moves every NOW() write on by at least a millisecond, so two
+// writes never share one.
 const UPDATE_TOURNAMENT_IF_UNCHANGED = `UPDATE tournaments SET
          provider_id = $2,
          tournament_name = $3,
@@ -74,7 +71,7 @@ const UPDATE_TOURNAMENT_IF_UNCHANGED = `UPDATE tournaments SET
          end_date = $5,
          data = $6,
          owner_epoch = $7,
-         updated_at = ${NEXT_UPDATED_AT}
+         updated_at = NOW()
        WHERE tournament_id = $1
          AND owner_epoch <= $7
          AND date_trunc('milliseconds', updated_at) = $8::timestamptz

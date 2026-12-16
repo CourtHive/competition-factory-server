@@ -40,6 +40,7 @@ describe.each(STORAGE_LAYOUTS)(
       '067-shard-cache-revisions.sql',
       '068-shards-are-the-record.sql',
       '071-shard-participants-row.sql',
+      '079-tournament-updated-at-advances.sql',
     ];
     let admin: Pool;
     let pool: Pool;

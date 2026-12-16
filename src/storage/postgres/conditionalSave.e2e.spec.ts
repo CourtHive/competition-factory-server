@@ -65,6 +65,7 @@ d('conditional whole-record save (real Postgres)', () => {
       '067-shard-cache-revisions.sql',
       '068-shards-are-the-record.sql',
       '071-shard-participants-row.sql',
+      '079-tournament-updated-at-advances.sql',
     ]) {
       await pool.query(migration(file));
     }
@@ -193,6 +194,15 @@ d('conditional whole-record save (real Postgres)', () => {
     expect(await one('SELECT 1 AS present FROM tournaments WHERE tournament_id = $1', [record.tournamentId])).toBe(
       undefined,
     );
+  });
+
+  it('keeps a time set explicitly (079 moves on only a NOW() write)', async () => {
+    const record = generate();
+    await storage.saveTournamentRecord({ tournamentRecord: record });
+    await pool.query("UPDATE tournaments SET updated_at = '2001-01-01T00:00:00Z' WHERE tournament_id = $1", [
+      record.tournamentId,
+    ]);
+    expect(await serverUpdatedAt(record.tournamentId)).toBe('2001-01-01T00:00:00.000Z');
   });
 
   it('saves unconditionally when no expectation is named, as before', async () => {
