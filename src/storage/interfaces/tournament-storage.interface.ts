@@ -200,13 +200,26 @@ export interface ITournamentStorage {
   saveTournamentRecord(params: {
     tournamentRecord: any;
     ownerEpoch?: number;
-  }): Promise<{ success?: boolean; error?: string; fenced?: boolean; serverUpdatedAt?: string }>;
+    /**
+     * Conditional: write only if the row's `serverUpdatedAt` is still this (null: only if no row exists), decided in
+     * the writing statement. A refusal resolves with `{ error, conflict: true, serverUpdatedAt }`.
+     */
+    expectedServerUpdatedAt?: string | null;
+  }): Promise<{
+    success?: boolean;
+    error?: string;
+    fenced?: boolean;
+    conflict?: boolean;
+    serverUpdatedAt?: string | null;
+  }>;
 
   saveTournamentRecords(params: {
     tournamentRecords?: Record<string, any>;
     tournamentRecord?: any;
     ownerEpoch?: number;
-  }): Promise<{ success?: boolean; error?: string; fenced?: boolean; serverUpdatedAt?: Record<string, string> }>;
+    /** Per tournament, as `saveTournamentRecord`'s; a tournament not named is saved unconditionally. */
+    expectedServerUpdatedAt?: Record<string, string | null>;
+  }): Promise<{ success?: boolean; error?: string; fenced?: boolean; conflict?: boolean; serverUpdatedAt?: any }>;
 
   removeTournamentRecords(params: {
     tournamentIds?: string[];

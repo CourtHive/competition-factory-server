@@ -39,6 +39,44 @@ import { Pool } from 'pg';
  */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The caller's expectation for one tournament: undefined when it named none (an unconditional save). */
+export function expectedFor(expected: Record<string, string | null> | undefined, tournamentId: string) {
+  if (!expected || typeof expected !== 'object' || !(tournamentId in expected)) return undefined;
+  return expected[tournamentId] ?? null;
+}
+
+export const TOURNAMENT_CHANGED_SINCE_READ = 'Tournament changed since it was read';
+
+const INSERT_TOURNAMENT = `INSERT INTO tournaments (tournament_id, provider_id, tournament_name, start_date, end_date, data, owner_epoch, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`;
+
+const UPSERT_TOURNAMENT = `ON CONFLICT (tournament_id) DO UPDATE SET
+         provider_id = EXCLUDED.provider_id,
+         tournament_name = EXCLUDED.tournament_name,
+         start_date = EXCLUDED.start_date,
+         end_date = EXCLUDED.end_date,
+         data = EXCLUDED.data,
+         owner_epoch = EXCLUDED.owner_epoch,
+         updated_at = NOW()
+       WHERE tournaments.owner_epoch <= EXCLUDED.owner_epoch
+       RETURNING updated_at`;
+
+// `serverUpdatedAt` is the row's time to the millisecond (the driver drops the microseconds), so the row is compared
+// truncated to the millisecond as well. Migration 079 moves every NOW() write on by at least a millisecond, so two
+// writes never share one.
+const UPDATE_TOURNAMENT_IF_UNCHANGED = `UPDATE tournaments SET
+         provider_id = $2,
+         tournament_name = $3,
+         start_date = $4,
+         end_date = $5,
+         data = $6,
+         owner_epoch = $7,
+         updated_at = NOW()
+       WHERE tournament_id = $1
+         AND owner_epoch <= $7
+         AND date_trunc('milliseconds', updated_at) = $8::timestamptz
+       RETURNING updated_at`;
+
 function toIso(value: unknown): string {
   return value instanceof Date ? value.toISOString() : String(value);
 }
@@ -192,8 +230,23 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    *
    * `ownerEpoch` defaults to 0 rather than being optional-and-bypassed (A3):
    * there is no code path in which a missing epoch permits an unguarded write.
+   *
+   * CONDITIONAL. With `expectedServerUpdatedAt` (a `serverUpdatedAt` the caller read, or null for "must not exist
+   * yet") the write happens only if the row is still exactly that, decided by the same statement that writes, so a
+   * write from another process between the caller's check and this write is never overwritten. An expected time is a
+   * plain UPDATE (a row deleted since is not recreated); null is an INSERT that does nothing on an existing row. The
+   * same statement serves both layouts: on a sharded tournament the shard triggers take `data` into the shards only
+   * when the row is actually written. Nothing written: the row is read again to say fenced or changed.
    */
-  async saveTournamentRecord({ tournamentRecord, ownerEpoch }: { tournamentRecord: any; ownerEpoch?: number }) {
+  async saveTournamentRecord({
+    tournamentRecord,
+    ownerEpoch,
+    expectedServerUpdatedAt,
+  }: {
+    tournamentRecord: any;
+    ownerEpoch?: number;
+    expectedServerUpdatedAt?: string | null;
+  }) {
     const key = tournamentRecord?.tournamentId;
     if (!key) return { error: 'Invalid tournamentRecord' };
     const epoch = await this.epochFor(key, ownerEpoch);
@@ -209,23 +262,24 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     // measured, which is self-defeating for a performance instrument.
     const serialized = JSON.stringify(tournamentRecord);
 
-    const result = await (commandClient(this.pool) ?? this.pool).query(
-      `INSERT INTO tournaments (tournament_id, provider_id, tournament_name, start_date, end_date, data, owner_epoch, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-       ON CONFLICT (tournament_id) DO UPDATE SET
-         provider_id = EXCLUDED.provider_id,
-         tournament_name = EXCLUDED.tournament_name,
-         start_date = EXCLUDED.start_date,
-         end_date = EXCLUDED.end_date,
-         data = EXCLUDED.data,
-         owner_epoch = EXCLUDED.owner_epoch,
-         updated_at = NOW()
-       WHERE tournaments.owner_epoch <= EXCLUDED.owner_epoch
-       RETURNING updated_at`,
-      [key, providerId, tournamentName, startDate, endDate, serialized, epoch],
-    );
+    const values = [key, providerId, tournamentName, startDate, endDate, serialized, epoch];
+    const client = commandClient(this.pool) ?? this.pool;
+    let result;
+    if (expectedServerUpdatedAt === undefined) {
+      result = await client.query(`${INSERT_TOURNAMENT} ${UPSERT_TOURNAMENT}`, values);
+    } else if (expectedServerUpdatedAt === null) {
+      result = await client.query(
+        `${INSERT_TOURNAMENT} ON CONFLICT (tournament_id) DO NOTHING RETURNING updated_at`,
+        values,
+      );
+    } else {
+      result = await client.query(UPDATE_TOURNAMENT_IF_UNCHANGED, [...values, expectedServerUpdatedAt]);
+    }
 
-    if (!result.rowCount) return this.recordFenceRejection(key, epoch);
+    if (!result.rowCount) {
+      if (expectedServerUpdatedAt === undefined) return this.recordFenceRejection(key, epoch);
+      return this.unwrittenConditionalSave(key, epoch, expectedServerUpdatedAt);
+    }
 
     if (footprintLocality) {
       // The existing serialization's UTF-16 length is available without scanning the document again.
@@ -237,6 +291,24 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     this.recordFenceRecovery(key);
     const writtenAt = result.rows?.[0]?.updated_at;
     return { ...SUCCESS, bytes: serialized.length, ...(writtenAt && { serverUpdatedAt: toIso(writtenAt) }) };
+  }
+
+  /** Why a conditional save wrote nothing: the row's owner moved on (fenced), or the row is not what the caller read. */
+  private async unwrittenConditionalSave(tournamentId: string, epoch: number, expected: string | null) {
+    const {
+      rows: [row],
+    } = await (commandClient(this.pool) ?? this.pool).query(
+      'SELECT owner_epoch::text AS owner_epoch, updated_at FROM tournaments WHERE tournament_id = $1',
+      [tournamentId],
+    );
+    if (row && Number(row.owner_epoch) > epoch) return this.recordFenceRejection(tournamentId, epoch);
+    return {
+      error: TOURNAMENT_CHANGED_SINCE_READ,
+      conflict: true,
+      tournamentId,
+      expectedServerUpdatedAt: expected,
+      serverUpdatedAt: row ? toIso(row.updated_at) : null,
+    };
   }
 
   /**
@@ -417,6 +489,7 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     tournamentRecords?: Record<string, any>;
     tournamentRecord?: any;
     ownerEpoch?: number;
+    expectedServerUpdatedAt?: Record<string, string | null>;
   }) {
     const tournamentRecords = getTournamentRecords(params);
     const bytes: Record<string, number> = {};
@@ -426,6 +499,7 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       const result: any = await this.saveTournamentRecord({
         tournamentRecord: tournamentRecords[tournamentId],
         ownerEpoch: params?.ownerEpoch,
+        expectedServerUpdatedAt: expectedFor(params?.expectedServerUpdatedAt, tournamentId),
       });
       if (result.error) return result;
       bytes[tournamentId] = result.bytes ?? 0;
