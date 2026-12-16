@@ -18,7 +18,7 @@ BEGIN
     attempt := attempt + 1;
     BEGIN
       PERFORM set_config('lock_timeout', '2s', true);
-      -- First, so no tournament is sharded as it is created while the rest are returned (shard-every-tournament.sql).
+      -- First, so no tournament is sharded as it is created while the rest are returned (shard-new-tournaments.sql).
       EXECUTE 'DROP TRIGGER IF EXISTS tournaments_shard_by_default ON tournaments';
       IF EXISTS (SELECT 1 FROM tournaments WHERE data IS NULL) THEN
         RAISE EXCEPTION 'tournaments whose shards are their record remain: run return-sharded-tournaments.mjs first';
