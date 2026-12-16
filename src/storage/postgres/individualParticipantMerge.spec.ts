@@ -37,6 +37,8 @@ describe.each(STORAGE_LAYOUTS)('individual merge durable persistence (%s layout)
     '067-shard-cache-revisions.sql',
     '068-shards-are-the-record.sql',
     '071-shard-participants-row.sql',
+    '079-tournament-updated-at-advances.sql',
+    '080-shard-by-default-never-refuses-a-tournament.sql',
   ];
   let admin: Pool;
   let pool: Pool;
