@@ -18,6 +18,7 @@ import {
 } from '../interfaces/tournament-storage.interface';
 import { FENCED_BY_NEWER_OWNER, SUCCESS } from 'src/common/constants/app';
 import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
+import { CFS_PROCESS_ID } from 'src/common/processIdentity';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { factoryConstants } from 'competition-factory';
 import { afterCommandCommit, commandClient } from './commandTransaction';
@@ -377,7 +378,8 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * The fencing token a save carries. An explicit `ownerEpoch` wins. Otherwise, with CFS_OWNER_EPOCH_GRANTS off (the
    * default) it is 0, exactly as before grants existed. With grants on, the first write of a tournament by this process
    * CLAIMS it: `owner_epoch + 1` on the tournaments row, so every other process's later save at a lower epoch is fenced
-   * (migration 042), and the epoch is kept for this process's later saves.
+   * (migration 042), and the epoch is kept for this process's later saves. The claim also records this process as the
+   * owner (`owner_process`, migration 078), which the router reads to keep the tournament here.
    *
    * The claim runs on its own connection and commits at once, never inside the caller's transaction: a claim rolled
    * back with a failed save would let a second process claim the same epoch, and two owners at one epoch fence
@@ -393,8 +395,8 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const {
       rows: [claimed],
     } = await this.pool.query<{ owner_epoch: string }>(
-      'UPDATE tournaments SET owner_epoch = owner_epoch + 1 WHERE tournament_id = $1 RETURNING owner_epoch::text',
-      [tournamentId],
+      'UPDATE tournaments SET owner_epoch = owner_epoch + 1, owner_process = $2 WHERE tournament_id = $1 RETURNING owner_epoch::text',
+      [tournamentId, CFS_PROCESS_ID],
     );
     if (!claimed) return 0;
     const epoch = Number(claimed.owner_epoch);

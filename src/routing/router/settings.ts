@@ -11,7 +11,9 @@
  *   how often the override rows, the activity and the in-pool placement are reloaded), `CFS_ROUTER_ROUTE_TTL_SECONDS`
  *   (default 60: how long a tournament's dates, provider and links are trusted before they are read again),
  *   `CFS_ROUTER_HEALTH_SECONDS` (default 5: how often each process is probed), `CFS_ROUTER_EPSILON` (default 0.25: the
- *   bounded-load slack), and `REDIS_URL`, CFS's own Redis, on which placement changes are announced. Without
+ *   bounded-load slack), `CFS_ROUTER_KEEP_EPSILON` (default twice the slack: an active tournament stays on the process
+ *   that owns it until that process holds more than `1 +` this times the pool's average load; at least the slack), and
+ *   `REDIS_URL`, CFS's own Redis, on which placement changes are announced. Without
  *   `REDIS_URL` an override change reaches the router at its next refresh.
  * - `CFS_ROUTER_PORT` (default 8386): the port the router listens on. 8383 to 8385 are CFS, the relay and the audit
  *   worker.
@@ -31,6 +33,7 @@ export const ROUTER_REFRESH_ENV = 'CFS_ROUTER_REFRESH_SECONDS';
 export const ROUTER_ROUTE_TTL_ENV = 'CFS_ROUTER_ROUTE_TTL_SECONDS';
 export const ROUTER_HEALTH_ENV = 'CFS_ROUTER_HEALTH_SECONDS';
 export const ROUTER_EPSILON_ENV = 'CFS_ROUTER_EPSILON';
+export const ROUTER_KEEP_EPSILON_ENV = 'CFS_ROUTER_KEEP_EPSILON';
 export const ROUTER_REDIS_URL_ENV = 'REDIS_URL';
 
 /** The pool every request without a tournament goes to, and every unconfigured or empty pool falls back to. */
@@ -55,6 +58,8 @@ export interface PoolSettings {
   routeTtlMs: number;
   healthMs: number;
   epsilon: number;
+  /** How far over the pool's average a process may hold before a tournament it owns is moved off it (`placement.ts`). */
+  keepEpsilon: number;
   redisUrl?: string;
 }
 
@@ -168,15 +173,18 @@ function parsePositive(
 function parsePoolSettings(env: RouterEnv, raw: string, problems: string[]): PoolSettings {
   const seconds = (name: string, fallback: number) => parsePositive(env, name, fallback, problems) * 1000;
   const redisUrl = (env[ROUTER_REDIS_URL_ENV] ?? '').trim() || undefined;
-  return {
-    pools: parsePools(raw, problems),
-    activeHours: parsePositive(env, ROUTE_ACTIVE_HOURS_ENV, DEFAULT_ROUTE_ACTIVE_HOURS, problems),
-    refreshMs: seconds(ROUTER_REFRESH_ENV, DEFAULT_ROUTER_REFRESH_SECONDS),
-    routeTtlMs: seconds(ROUTER_ROUTE_TTL_ENV, DEFAULT_ROUTER_ROUTE_TTL_SECONDS),
-    healthMs: seconds(ROUTER_HEALTH_ENV, DEFAULT_ROUTER_HEALTH_SECONDS),
-    epsilon: parsePositive(env, ROUTER_EPSILON_ENV, DEFAULT_ROUTER_EPSILON, problems, { allowZero: true }),
-    redisUrl,
-  };
+  // Parsed in the order the settings are documented, so the problems are reported in that order.
+  const pools = parsePools(raw, problems);
+  const activeHours = parsePositive(env, ROUTE_ACTIVE_HOURS_ENV, DEFAULT_ROUTE_ACTIVE_HOURS, problems);
+  const refreshMs = seconds(ROUTER_REFRESH_ENV, DEFAULT_ROUTER_REFRESH_SECONDS);
+  const routeTtlMs = seconds(ROUTER_ROUTE_TTL_ENV, DEFAULT_ROUTER_ROUTE_TTL_SECONDS);
+  const healthMs = seconds(ROUTER_HEALTH_ENV, DEFAULT_ROUTER_HEALTH_SECONDS);
+  const epsilon = parsePositive(env, ROUTER_EPSILON_ENV, DEFAULT_ROUTER_EPSILON, problems, { allowZero: true });
+  const keepEpsilon = parsePositive(env, ROUTER_KEEP_EPSILON_ENV, 2 * epsilon, problems, { allowZero: true });
+  if (keepEpsilon < epsilon) {
+    problems.push(`${ROUTER_KEEP_EPSILON_ENV}=${keepEpsilon} is below ${ROUTER_EPSILON_ENV}=${epsilon}`);
+  }
+  return { pools, activeHours, refreshMs, routeTtlMs, healthMs, epsilon, keepEpsilon, redisUrl };
 }
 
 const defaultPortOf = (url: URL) => Number(url.port || (url.protocol === 'https:' ? 443 : 80));

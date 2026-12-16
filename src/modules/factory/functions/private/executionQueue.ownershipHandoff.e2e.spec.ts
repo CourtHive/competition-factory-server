@@ -92,6 +92,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership hand-
       '070-write-tournament-rows',
       '071-shard-participants-row',
       '072-match-up-index-lock-free',
+      '078-tournament-owner-process',
     ])
       await peer.query(
         await readFile(join(__dirname, '../../../../storage/postgres/migrations', `${name}.sql`), 'utf8'),
