@@ -12,11 +12,17 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Pool } from 'pg';
+import {
+  STORAGE_LAYOUTS,
+  storedLayout,
+  storedRecord as readStoredRecord,
+  useStorageLayout,
+} from 'src/tests/helpers/storageLayouts';
 
 // Exercise the actual command path: record, aliases, protected receipt and projection outbox must commit or
 // roll back together. A one-connection pool also proves outbox writes reuse the command's transaction.
-describe('individual merge durable persistence', () => {
-  const schema = `individual_merge_${randomUUID().replace(/-/g, '')}`;
+describe.each(STORAGE_LAYOUTS)('individual merge durable persistence (%s layout)', (layout) => {
+  const schema = `individual_merge_${layout}_${randomUUID().replace(/-/g, '')}`;
   const migrations = [
     '001-initial-schema.sql',
     '039-add-projection-outbox.sql',
@@ -69,8 +75,7 @@ describe('individual merge durable persistence', () => {
     Number((await admin.query(`SELECT count(*) FROM ${schema}.projection_queue`)).rows[0].count);
   const receiptCount = async () =>
     Number((await admin.query(`SELECT count(*) FROM ${schema}.command_receipts`)).rows[0].count);
-  const storedRecord = async () =>
-    (await admin.query(`SELECT data FROM ${schema}.tournaments WHERE tournament_id = 'to-1'`)).rows[0].data;
+  const storedRecord = async () => readStoredRecord(pool, 'to-1');
 
   beforeAll(async () => {
     admin = new Pool(getPostgresConfig());
@@ -82,6 +87,7 @@ describe('individual merge durable persistence', () => {
       connectionTimeoutMillis: 2000,
     });
     for (const file of migrations) await pool.query(await readFile(join(__dirname, 'migrations', file), 'utf8'));
+    await useStorageLayout(pool, layout);
     await pool.query(
       `INSERT INTO providers (provider_id, organisation_abbreviation, organisation_name, data) VALUES ($1, $2, $3, '{}')`,
       ['p-1', 'P1', 'Provider One'],
@@ -102,7 +108,9 @@ describe('individual merge durable persistence', () => {
     receipts = new CommandReceipts(pool);
   });
   beforeEach(async () => {
-    await pool.query('TRUNCATE tournaments, command_receipts, projection_queue');
+    await pool.query(
+      'TRUNCATE tournaments, tournament_shells, tournament_rosters, draw_definitions, tournament_storage_layout, command_receipts, projection_queue',
+    );
     const saved: any = await facade.saveTournamentRecord({
       tournamentRecord: {
         tournamentId: 'to-1',
@@ -123,6 +131,7 @@ describe('individual merge durable persistence', () => {
       },
     });
     expect(saved.success).toBe(true);
+    expect(await storedLayout(pool, 'to-1')).toBe(layout);
   });
   afterAll(async () => {
     await pool?.end();
