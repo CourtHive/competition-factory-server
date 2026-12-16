@@ -145,6 +145,14 @@ export interface ITournamentStorage {
 
   fetchTournamentMetadata(tournamentIds: string[]): Promise<TournamentMetadata[]>;
 
+  /**
+   * A tournaments row whose record cannot be read: `data` NULL and no shell (the drift view reports these). Its own
+   * columns, so it can still be authorized, archived and deleted. Undefined when the row is absent or readable.
+   */
+  findUnreadableTournamentRow?(params: {
+    tournamentId: string;
+  }): Promise<{ providerId?: string; startDate?: string; endDate?: string } | undefined>;
+
   findTournamentRecord(params: { tournamentId: string }): Promise<{ tournamentRecord?: any; error?: string }>;
 
   /**

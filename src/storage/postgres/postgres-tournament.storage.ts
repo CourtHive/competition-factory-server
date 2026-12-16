@@ -435,6 +435,23 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     return { ...SUCCESS, bytes, serverUpdatedAt };
   }
 
+  async findUnreadableTournamentRow({ tournamentId }: { tournamentId: string }) {
+    const { rows } = await (commandClient(this.pool) ?? this.pool).query(
+      `SELECT t.provider_id, t.start_date::text AS start_date, t.end_date::text AS end_date
+         FROM tournaments t
+        WHERE t.tournament_id = $1 AND t.data IS NULL
+          AND NOT EXISTS (SELECT 1 FROM tournament_shells s WHERE s.tournament_id = t.tournament_id)`,
+      [tournamentId],
+    );
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      providerId: row.provider_id ?? undefined,
+      startDate: row.start_date ?? undefined,
+      endDate: row.end_date ?? undefined,
+    };
+  }
+
   async removeTournamentRecords(params: { tournamentIds?: string[]; tournamentId?: string }) {
     const tournamentIds = params?.tournamentIds ?? [params?.tournamentId].filter(Boolean);
 
