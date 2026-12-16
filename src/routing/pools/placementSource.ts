@@ -49,10 +49,10 @@ export const TOURNAMENT_FACTS_SQL = `
    WHERE t.tournament_id = ANY($1::text[])`;
 
 /**
- * The latch reads `updated_at`, which the load profile sets on every flush of a bucket that received a mutation. The
+ * The activity read uses `updated_at`, which the load profile sets on every flush of a bucket that received a mutation. The
  * bucket bound lets the `bucket_start` index serve the scan; the profile flushes every LOAD_PROFILE_FLUSH_MS (60s), so
- * the latch sees a mutation up to a minute late, which only matters to a tournament's very first mutation after 48 cold
- * hours (it is routed by its dates until then, and the fence keeps that safe).
+ * the router sees a mutation up to a minute late. Activity picks a pool only for a tournament without usable dates (dates
+ * outrank it, `resolvePool.ts`); the router also reads each active tournament's record size for in-pool placement.
  */
 export const ACTIVITY_SQL = `
   SELECT tournament_id,

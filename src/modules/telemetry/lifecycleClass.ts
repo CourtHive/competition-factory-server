@@ -33,9 +33,9 @@ export type LifecycleClass = (typeof LIFECYCLE_CLASS)[keyof typeof LIFECYCLE_CLA
  *
  * Fail toward `live`: demoting a tournament that is still being played is a
  * real outage, while demoting one late costs nothing but a little headroom in
- * the wrong pool. This grace window is the date-only half of that bias — the
- * activity latch (a tournament with connected clients or recent mutations never
- * demotes) is the other half, and belongs with the router, not here.
+ * the wrong pool. The router places a dated tournament by this class even when
+ * it is active (dates outrank activity, `resolvePool.ts`), so this grace window
+ * and `activeDates` are what keep a tournament still being played in `live`.
  */
 export const LIVE_GRACE_DAYS = 2;
 

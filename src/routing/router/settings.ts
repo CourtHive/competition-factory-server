@@ -7,7 +7,7 @@
  *   `present=http://10.0.0.1:8383,http://10.0.0.2:8383;past=http://10.0.0.3:8383`. `present` is required: it is where
  *   every request without a tournament goes and where every unconfigured or empty pool falls back. A process belongs to
  *   one pool. Exactly one of `CFS_ROUTER_POOLS` and `CFS_ROUTER_UPSTREAMS` is set.
- * - With pools only: `ROUTE_ACTIVE_HOURS` (default 48, the activity latch), `CFS_ROUTER_REFRESH_SECONDS` (default 30:
+ * - With pools only: `ROUTE_ACTIVE_HOURS` (default 48: how recent a mutation counts as activity), `CFS_ROUTER_REFRESH_SECONDS` (default 30:
  *   how often the override rows, the activity and the in-pool placement are reloaded), `CFS_ROUTER_ROUTE_TTL_SECONDS`
  *   (default 60: how long a tournament's dates, provider and links are trusted before they are read again),
  *   `CFS_ROUTER_HEALTH_SECONDS` (default 5: how often each process is probed), `CFS_ROUTER_EPSILON` (default 0.25: the

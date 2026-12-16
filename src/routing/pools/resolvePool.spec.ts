@@ -39,7 +39,7 @@ const resolve = (
   });
 
 describe('resolvePool: one tournament', () => {
-  it('rule 4, the date class: construction -> future, live -> present, archive -> past, unknown -> present', () => {
+  it('rule 3, the date class: construction -> future, live -> present, archive -> past, unknown -> present', () => {
     expect(resolve([future])).toEqual({ pool: 'future', rule: 'date', dateClass: 'construction' });
     expect(resolve([live])).toEqual({ pool: 'present', rule: 'date', dateClass: 'live' });
     expect(resolve([archive])).toEqual({ pool: 'past', rule: 'date', dateClass: 'archive' });
@@ -50,12 +50,29 @@ describe('resolvePool: one tournament', () => {
     expect(resolve([{ ...archive, activeDates: [day(0)] }])).toMatchObject({ pool: 'present', dateClass: 'live' });
   });
 
-  it('rule 3, the activity latch: a mutation inside the window keeps any tournament in present, whatever its dates', () => {
-    expect(resolve([archive], { active: { archive: 47 } })).toEqual({ pool: 'present', rule: 'activity' });
-    expect(resolve([future], { active: { future: 1 } })).toEqual({ pool: 'present', rule: 'activity' });
-    // Outside the window, the dates decide again.
-    expect(resolve([archive], { active: { archive: 49 } })).toMatchObject({ pool: 'past', rule: 'date' });
-    expect(resolve([archive], { active: { archive: 2 }, activeHours: 1 })).toMatchObject({ pool: 'past' });
+  it('dates outrank activity: a dated tournament stays in its date pool while it is being edited', () => {
+    // A tournament being built before its start date, and a completed one being corrected.
+    expect(resolve([future], { active: { future: 1 } })).toEqual({
+      pool: 'future',
+      rule: 'date',
+      dateClass: 'construction',
+    });
+    expect(resolve([archive], { active: { archive: 1 } })).toEqual({
+      pool: 'past',
+      rule: 'date',
+      dateClass: 'archive',
+    });
+    expect(resolve([live], { active: { live: 1 } })).toEqual({ pool: 'present', rule: 'date', dateClass: 'live' });
+  });
+
+  it('rule 4, activity, names only a tournament whose dates give no class; it stays in present either way', () => {
+    expect(resolve([undated], { active: { undated: 47 } })).toEqual({ pool: 'present', rule: 'activity' });
+    expect(resolve([undated], { active: { undated: 49 } })).toEqual({
+      pool: 'present',
+      rule: 'date',
+      dateClass: 'unknown',
+    });
+    expect(resolve([undated], { active: { undated: 2 }, activeHours: 1 })).toMatchObject({ rule: 'date' });
   });
 
   it("rule 2, the provider's override, outranks activity and dates", () => {
@@ -77,8 +94,10 @@ describe('resolvePool: a linked group is placed as one', () => {
     expect(resolve([archive, { ...archive, tournamentId: 'archive-2' }])).toMatchObject({ pool: 'past' });
   });
 
-  it('activity on any member latches the whole group', () => {
-    expect(resolve([archive, future], { active: { future: 3 } })).toEqual({ pool: 'present', rule: 'activity' });
+  it("activity does not move a dated group; an undated group's activity is any member's", () => {
+    expect(resolve([archive, future], { active: { future: 3 } })).toMatchObject({ pool: 'future', rule: 'date' });
+    const undated2 = { ...undated, tournamentId: 'undated-2' };
+    expect(resolve([undated, undated2], { active: { 'undated-2': 3 } })).toEqual({ pool: 'present', rule: 'activity' });
   });
 
   it("any member's override row places the group; the newest row wins", () => {

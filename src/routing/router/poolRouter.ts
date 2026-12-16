@@ -20,11 +20,11 @@ import {
 /**
  * POOL ROUTING (Mentat/planning/CFS_HIVE_ROUTING_DESIGN.md §4, §5, §8; R4): the router's `chooseUpstream` when pools
  * are configured. For each request it resolves the tournament's pool (`resolvePool.ts`: override row, provider row,
- * activity latch, date class), then the process within the pool.
+ * date class, then activity for an undated tournament), then the process within the pool.
  *
  * WHAT IS CACHED, AND WHEN IT IS READ AGAIN
  *
- * - The override rows and the activity (tournaments with a mutation inside the latch, and their recorded sizes): read
+ * - The override rows and the activity (tournaments with a mutation inside `ROUTE_ACTIVE_HOURS`, and their recorded sizes): read
  *   whole every `CFS_ROUTER_REFRESH_SECONDS`, and the override rows again at once on a placement invalidation (Redis).
  * - Each tournament's facts (provider, dates, links): read the first time a request names it, batched, and trusted for
  *   `CFS_ROUTER_ROUTE_TTL_SECONDS`. An expired entry keeps serving while it is read again in the background, so a
