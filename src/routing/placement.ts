@@ -11,12 +11,20 @@ import { createHash } from 'node:crypto';
  * heavy tournament on one process, which then sets the tail latency of every tournament it serves while the others idle.
  * Bounded load closes that gap: a tournament takes the first process in its ranking whose placed load stays within
  * `(1 + epsilon)` times the pool's average, so no process carries much more than its share.
+ *
+ * Bounded load alone is not stable: it places the heaviest tournaments first against a cap set by the whole population,
+ * so one tournament joining, or one record growing, can move others, and each move is an ownership hand-off (a claim,
+ * a fenced old owner, its queued commands resent). So a tournament that is already on a live process of the pool (its
+ * `current` owner) stays there unless that process would hold more than `(1 + keepEpsilon)` times the average; only the
+ * rest are placed by bounded load, around the ones kept.
  */
 
 export interface PlacementTournament {
   tournamentId: string;
   /** Predicted load, in any consistent unit (record bytes, expected scorers, recent mutation rate). Default 1. */
   load?: number;
+  /** The process that owns the tournament now, when known. Ignored unless it is one of the pool's processes. */
+  current?: string;
 }
 
 export interface Placement {
@@ -48,29 +56,53 @@ export function rendezvousProcess(tournamentId: string, processes: readonly stri
 }
 
 /**
- * Bounded-load placement of a whole pool. Deterministic for a given set of processes, tournaments and loads: the
- * heaviest tournaments are placed first (ties on id), each on the first process of its own ranking that stays within
- * the cap. A tournament heavier than the cap itself (one giant among small ones) goes to the least-loaded process of
- * its ranking, so it is never refused a home.
+ * Bounded-load placement of a whole pool. Deterministic for a given set of processes, tournaments, loads and current
+ * owners, so every router instance computes the same placement from the same shared state.
+ *
+ * 1. Kept: heaviest first (ties on id), a tournament whose `current` owner is one of the processes stays there while
+ *    that process holds at most `(1 + keepEpsilon)` times the average load, or when it is the first kept there (a giant
+ *    stays put rather than move for being large). Heaviest first, because moving a large record costs the most.
+ * 2. Placed: every other tournament, heaviest first, on the first process of its own ranking that stays within
+ *    `(1 + epsilon)` times the average. One heavier than that cap (one giant among small ones) goes to the
+ *    least-loaded process of its ranking, so it is never refused a home.
+ *
+ * With no `current` owners this is plain bounded-load rendezvous.
  */
 export function placeBoundedLoad(
   tournaments: readonly PlacementTournament[],
   processes: readonly string[],
-  { epsilon = 0.25 }: { epsilon?: number } = {},
+  { epsilon = 0.25, keepEpsilon = 2 * epsilon }: { epsilon?: number; keepEpsilon?: number } = {},
 ): Placement {
   if (!processes.length) throw new Error('NO_PROCESSES');
   if (!(epsilon >= 0)) throw new Error('INVALID_EPSILON');
+  if (!(keepEpsilon >= epsilon)) throw new Error('INVALID_KEEP_EPSILON');
   if (new Set(processes).size !== processes.length) throw new Error('DUPLICATE_PROCESSES');
 
-  const weighted = tournaments.map((t) => ({ tournamentId: t.tournamentId, load: loadOf(t) }));
+  const weighted = tournaments.map((t) => ({ tournamentId: t.tournamentId, load: loadOf(t), current: t.current }));
   const total = weighted.reduce((sum, t) => sum + t.load, 0);
-  const capacity = (1 + epsilon) * (total / processes.length);
+  const average = total / processes.length;
+  const capacity = (1 + epsilon) * average;
+  const keepCapacity = (1 + keepEpsilon) * average;
   const loads = new Map(processes.map((p) => [p, 0]));
   const byTournament = new Map<string, string>();
+  const ids = new Set<string>();
 
   const ordered = [...weighted].sort((a, b) => b.load - a.load || a.tournamentId.localeCompare(b.tournamentId));
+  for (const { tournamentId } of ordered) {
+    if (ids.has(tournamentId)) throw new Error('DUPLICATE_TOURNAMENT ' + tournamentId);
+    ids.add(tournamentId);
+  }
+
+  for (const { tournamentId, load, current } of ordered) {
+    if (current === undefined || !loads.has(current)) continue;
+    const held = loads.get(current)!;
+    if (held > 0 && held + load > keepCapacity) continue;
+    byTournament.set(tournamentId, current);
+    loads.set(current, held + load);
+  }
+
   for (const { tournamentId, load } of ordered) {
-    if (byTournament.has(tournamentId)) throw new Error('DUPLICATE_TOURNAMENT ' + tournamentId);
+    if (byTournament.has(tournamentId)) continue;
     const ranking = rendezvousRanking(tournamentId, processes);
     const fits = ranking.find((p) => (loads.get(p) ?? 0) + load <= capacity);
     const chosen =

@@ -18,7 +18,10 @@ import {
 export interface PlacementSource {
   /** Both override tables, whole. They are sparse by design. */
   readOverrides(): Promise<PlacementOverrides>;
-  /** Tournaments with a recorded mutation in the last `activeHours`, with the largest record size they recorded. */
+  /**
+   * Tournaments with a recorded mutation in the last `activeHours`, with the largest record size they recorded and the
+   * process that owns each now.
+   */
   readActivity(activeHours: number): Promise<Map<string, TournamentActivity>>;
   /** Facts for the named tournaments that exist; an id with no `tournaments` row is absent from the result. */
   readFacts(tournamentIds: readonly string[]): Promise<Map<string, TournamentFacts>>;
@@ -49,19 +52,25 @@ export const TOURNAMENT_FACTS_SQL = `
    WHERE t.tournament_id = ANY($1::text[])`;
 
 /**
- * The latch reads `updated_at`, which the load profile sets on every flush of a bucket that received a mutation. The
+ * The activity read uses `updated_at`, which the load profile sets on every flush of a bucket that received a mutation. The
  * bucket bound lets the `bucket_start` index serve the scan; the profile flushes every LOAD_PROFILE_FLUSH_MS (60s), so
- * the latch sees a mutation up to a minute late, which only matters to a tournament's very first mutation after 48 cold
- * hours (it is routed by its dates until then, and the fence keeps that safe).
+ * the router sees a mutation up to a minute late. Activity picks a pool only for a tournament without usable dates (dates
+ * outrank it, `resolvePool.ts`); the router also reads each active tournament's record size and current owner (the
+ * process whose claim wrote `owner_process`, migration 078) for in-pool placement. The owner is a primary-key lookup per
+ * active tournament.
  */
 export const ACTIVITY_SQL = `
-  SELECT tournament_id,
-         (extract(epoch FROM max(updated_at)) * 1000)::float8 AS last_mutation_at,
-         max(max_record_bytes)::float8 AS record_bytes
-    FROM tournament_load_profile
-   WHERE bucket_start >= date_trunc('hour', now() - $1::float8 * interval '1 hour')
-     AND updated_at >= now() - $1::float8 * interval '1 hour'
-   GROUP BY tournament_id`;
+  SELECT a.tournament_id, a.last_mutation_at, a.record_bytes, t.owner_process
+    FROM (
+      SELECT tournament_id,
+             (extract(epoch FROM max(updated_at)) * 1000)::float8 AS last_mutation_at,
+             max(max_record_bytes)::float8 AS record_bytes
+        FROM tournament_load_profile
+       WHERE bucket_start >= date_trunc('hour', now() - $1::float8 * interval '1 hour')
+         AND updated_at >= now() - $1::float8 * interval '1 hour'
+       GROUP BY tournament_id
+    ) a
+    LEFT JOIN tournaments t ON t.tournament_id = a.tournament_id`;
 
 const stringList = (value: unknown): string[] | null =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : null;
@@ -98,7 +107,11 @@ export function postgresPlacementSource(pool: Pool): PlacementSource {
       return new Map(
         rows.map((row) => [
           row.tournament_id,
-          { lastMutationAt: Number(row.last_mutation_at), recordBytes: Number(row.record_bytes) || undefined },
+          {
+            lastMutationAt: Number(row.last_mutation_at),
+            recordBytes: Number(row.record_bytes) || undefined,
+            ownerProcess: row.owner_process ?? undefined,
+          },
         ]),
       );
     },

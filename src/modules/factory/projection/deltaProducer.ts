@@ -3,6 +3,7 @@ import { tournamentEngineAsync } from 'competition-factory';
 import type { IProjectionOutboxStorage, ProjectionDelta, ProjectionSource } from 'src/storage/interfaces';
 import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
 import { buildProjectionDeltas } from './buildProjectionDeltas';
+import { projectionDrawFootprint } from './projectionFootprint';
 import { ProjectionIntent } from './projectionTypes';
 
 export interface DeltaDrainResult {
@@ -66,7 +67,9 @@ async function serve(
     const batch = await outbox.readDeltaRequests(tournamentId, batchRows);
     if (!batch) return 'enqueued';
     noteBatch(batch.upToSeq);
-    const source = await outbox.readForProjection(tournamentId);
+    // a batch built from its draws alone reads only those, with the shell and the participants (projectionFootprint)
+    const drawIds = projectionDrawFootprint(batch.intents);
+    const source = await outbox.readForProjection(tournamentId, drawIds ? { drawIds } : undefined);
     if (!source) {
       await outbox.completeDeltas({ tournamentId, upToSeq: batch.upToSeq, updatedAt: '', deltas: [] });
       return 'missing';
@@ -76,6 +79,7 @@ async function serve(
       tournamentId,
       upToSeq: batch.upToSeq,
       updatedAt: source.updatedAt,
+      ...(source.revision === undefined ? {} : { revision: source.revision }),
       deltas,
     });
     if (outcome !== 'changed') return outcome;
@@ -116,7 +120,8 @@ export async function deltasFor(intents: ProjectionIntent[], source: ProjectionS
         // A draw the stored record no longer holds was deleted after the intent: its rows go with its own delete intent.
         return res?.matchUps ?? [];
       },
-      // The stored record is whole, so a changed matchUp's competitor rows can be written with it.
+      // The record holds every draw the intents name (whole, or read draw-scoped for exactly those draws:
+      // projectionFootprint), so a changed matchUp's competitor rows can be written with it.
       resultRowSets: true,
     });
   });

@@ -8,14 +8,16 @@ import { classifyTournament, LIFECYCLE_CLASS, type LifecycleClass } from 'src/mo
  *
  * 1. `override`: an override row for the tournament (an administrator's pin, e.g. `premium`).
  * 2. `provider`: an override row for the tournament's provider.
- * 3. `activity`: a mutation within the activity latch (`ROUTE_ACTIVE_HOURS`, default 48) keeps it in `present`, whatever
- *    its dates say. Demo tournaments, which act outside their dates, stay in `present` while anyone uses them.
- * 4. `date`: the lifecycle class of its dates: `construction` -> `future`, `live` -> `present`, `archive` -> `past`, and
- *    `unknown` -> `present` (fail toward live).
+ * 3. `date`: the lifecycle class of its dates: `construction` -> `future`, `live` -> `present`, `archive` -> `past`.
+ *    Dates outrank activity: a tournament being built before its start date stays in `future` while operators edit
+ *    it, and a completed one stays in `past` while it is read or corrected. A demo tournament used outside its dates
+ *    is served from its date pool; an administrator's override places it elsewhere.
+ * 4. `activity`: only a group whose dates give no class (`unknown`) gets here. A mutation within `ROUTE_ACTIVE_HOURS`
+ *    (default 48) names it `activity`, otherwise `date`; both place it in `present` (fail toward live).
  *
  * LINKED TOURNAMENTS ARE ONE UNIT (§10, decision 1). A request may carry several linked tournaments, and one process
  * must own all of them, so every rule is applied to the linked group as a whole: the newest override row of any member,
- * the newest provider row of any member's provider, activity on any member, and the most live date class of any member.
+ * the newest provider row of any member's provider, the most live date class of any member, and activity on any member.
  * Every member of a group therefore resolves to the same pool, and its group key (the smallest id) places it on the same
  * process. The group is read from the records (`linkedTournamentIds`, which the factory writes symmetrically to every
  * member) rather than stored a second time, so linking and unlinking, which are ordinary mutations the router never
@@ -61,6 +63,8 @@ export interface TournamentActivity {
   lastMutationAt: number;
   /** The largest record size its mutations recorded, when known. */
   recordBytes?: number;
+  /** The id of the CFS process that claimed it last (`tournaments.owner_process`), when known. In-pool placement only. */
+  ownerProcess?: string;
 }
 
 export interface PoolResolution {
@@ -143,13 +147,14 @@ export function resolvePool({
   const byProvider = newest(members.map((m) => (m.providerId ? overrides.providers.get(m.providerId) : undefined)));
   if (byProvider) return { pool: byProvider.pool, rule: 'provider' };
 
+  const dateClass = members
+    .map((m) => dateClassOf(m, now))
+    .reduce((best, next) => (LIVENESS[next] < LIVENESS[best] ? next : best));
+  if (dateClass !== LIFECYCLE_CLASS.UNKNOWN) return { pool: DATE_POOL[dateClass], rule: 'date', dateClass };
+
   const since = now - activeHours * 60 * 60 * 1000;
   if (members.some((m) => (activity.get(m.tournamentId)?.lastMutationAt ?? -Infinity) >= since)) {
     return { pool: POOL_PRESENT, rule: 'activity' };
   }
-
-  const dateClass = members
-    .map((m) => dateClassOf(m, now))
-    .reduce((best, next) => (LIVENESS[next] < LIVENESS[best] ? next : best));
   return { pool: DATE_POOL[dateClass], rule: 'date', dateClass };
 }

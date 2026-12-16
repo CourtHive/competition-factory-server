@@ -10,6 +10,7 @@ import { Audience } from 'src/modules/account/auth/decorators/audience.decorator
 import { FetchTournamentUpdatedAtDto } from './dto/fetchTournamentUpdatedAt.dto';
 import { MutationAuthorizationService } from './mutation-authorization.service';
 import { RemoveTournamentRecordsDto } from './dto/removeTournamentRecords.dto';
+import { CFS_PROCESS_ID, PROCESS_ID_HEADER } from 'src/common/processIdentity';
 import { Public } from 'src/modules/account/auth/decorators/public.decorator';
 import { FetchTournamentRecordsDto } from './dto/fetchTournamentRecords.dto';
 import { QueryTournamentRecordsDto } from './dto/queryTournamentRecords.dto';
@@ -48,6 +49,7 @@ import {
   Req,
   ForbiddenException,
   Optional,
+  Header,
 } from '@nestjs/common';
 
 /**
@@ -107,8 +109,10 @@ export class FactoryController {
     return individualMergeCapabilities();
   }
 
+  // The router's health probe; the header names this process for in-pool placement (src/common/processIdentity.ts).
   @Public()
   @Get('version')
+  @Header(PROCESS_ID_HEADER, CFS_PROCESS_ID)
   getVersion(): { version: string } {
     return this.factoryService.getVersion();
   }

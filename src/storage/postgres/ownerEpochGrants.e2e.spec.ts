@@ -1,4 +1,5 @@
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
+import { CFS_PROCESS_ID } from 'src/common/processIdentity';
 import { commandTransaction } from './commandTransaction';
 import { getPostgresConfig } from './postgres.config';
 import { readTournamentRows } from './tournamentRows';
@@ -41,6 +42,10 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership grant
         ?.owner_epoch,
     );
 
+  const ownerNow = async () =>
+    (await peer.query('SELECT owner_process FROM tournaments WHERE tournament_id = $1', [tournamentId])).rows[0]
+      ?.owner_process;
+
   /** Fresh storage stacks: a CFS process starts with no grants. */
   function processes() {
     a = new PostgresTournamentStorage(poolA);
@@ -75,6 +80,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership grant
       '070-write-tournament-rows',
       '071-shard-participants-row',
       '072-match-up-index-lock-free',
+      '078-tournament-owner-process',
     ])
       await peer.query(await readFile(join(__dirname, 'migrations', `${name}.sql`), 'utf8'));
     poolA = new Pool({ ...config, max: 2 });
@@ -106,6 +112,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership grant
         true,
       );
     expect(await epochNow()).toBe(0);
+    expect(await ownerNow()).toBeNull();
   });
 
   it('on: the first write claims the tournament, and later writes keep that epoch', async () => {
@@ -113,6 +120,8 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership grant
     vi.stubEnv('CFS_OWNER_EPOCH_GRANTS', 'true');
     expect((await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'first') })).success).toBe(true);
     expect(await epochNow()).toBe(1);
+    // The claim records which process owns the tournament, for the router (migration 078).
+    expect(await ownerNow()).toBe(CFS_PROCESS_ID);
     expect((await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'second') })).success).toBe(true);
     expect(await epochNow()).toBe(1);
   });
@@ -134,6 +143,52 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership grant
     expect(await b.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'B again') })).toMatchObject({
       fenced: true,
     });
+  });
+
+  it('a deposed process refuses a command that arrived before it was fenced, and claims for one that arrived after', async () => {
+    await prepare();
+    vi.stubEnv('CFS_OWNER_EPOCH_GRANTS', 'true');
+    expect((await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'by A') })).success).toBe(true);
+    // A command reaches A, then waits for the lock while B takes the tournament and A's save in hand is fenced.
+    const queuedAtA = performance.now();
+    expect(await b.claimTournaments([tournamentId], { receivedAt: performance.now() })).toEqual({});
+    expect(await epochNow()).toBe(2);
+    expect(await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'A stale') })).toMatchObject({
+      fenced: true,
+    });
+
+    // The queued command is refused and claims nothing: B keeps the tournament.
+    expect(await a.claimTournaments([tournamentId, tournamentId], { receivedAt: queuedAtA })).toEqual({
+      refused: [tournamentId],
+    });
+    expect(await epochNow()).toBe(2);
+    expect((await b.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'B keeps it') })).success).toBe(
+      true,
+    );
+
+    // A command that reaches A after the fence was routed there under the current placement: it claims.
+    expect(await a.claimTournaments([tournamentId], { receivedAt: performance.now() })).toEqual({});
+    expect(await epochNow()).toBe(3);
+  });
+
+  it('without receivedAt (an admin move) or with grants off, a deposed process is never refused', async () => {
+    await prepare();
+    vi.stubEnv('CFS_OWNER_EPOCH_GRANTS', 'true');
+    expect((await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'by A') })).success).toBe(true);
+    const queuedAtA = performance.now();
+    await b.claimTournaments([tournamentId]);
+    expect(await a.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'A stale') })).toMatchObject({
+      fenced: true,
+    });
+    expect(await a.claimTournaments([tournamentId])).toEqual({});
+    expect(await epochNow()).toBe(3);
+
+    // deposed again, then grants turned off: nothing is refused and nothing is claimed
+    expect(await b.saveTournamentRecord({ tournamentRecord: renamed(await stored(), 'B again') })).toMatchObject({
+      fenced: true,
+    });
+    vi.stubEnv('CFS_OWNER_EPOCH_GRANTS', 'false');
+    expect(await b.claimTournaments([tournamentId], { receivedAt: queuedAtA })).toEqual({});
   });
 
   it('a deposed owner’s stale whole-record save cannot overwrite the new owner’s change (control: grants off, it does)', async () => {

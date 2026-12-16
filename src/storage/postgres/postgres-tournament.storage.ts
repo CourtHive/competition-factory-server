@@ -6,6 +6,7 @@ import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
 import { footprintRowsPayload, narrowingMisses } from './footprintWrite';
 import { markRecordRevision } from './recordRevision';
 import {
+  ClaimResult,
   FootprintNarrowing,
   FootprintRowScope,
   FootprintSaveBasis,
@@ -17,6 +18,7 @@ import {
 } from '../interfaces/tournament-storage.interface';
 import { FENCED_BY_NEWER_OWNER, SUCCESS } from 'src/common/constants/app';
 import { getTournamentRecords } from 'src/helpers/getTournamentRecords';
+import { CFS_PROCESS_ID } from 'src/common/processIdentity';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { factoryConstants } from 'competition-factory';
 import { afterCommandCommit, commandClient } from './commandTransaction';
@@ -60,6 +62,9 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * claimed for each tournament it has written. Empty while grants are off, when every save carries epoch 0.
    */
   private readonly grantedEpochs = new Map<string, number>();
+  // When this process was last fenced on a tournament (performance.now()), until it claims the tournament again.
+  private readonly deposedAt = new Map<string, number>();
+  private readonly queuedRefusals = new Map<string, number>();
 
   private readonly physicalReaders = new Map<string, PhysicalFootprintReader>();
   // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
@@ -311,8 +316,10 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * re-resolve) from "the write failed" (retryable).
    */
   private recordFenceRejection(tournamentId: string, ownerEpoch: number) {
-    // Deposed: forget the grant. A later write claims again, after re-reading the record it writes.
+    // Deposed: forget the grant. A later write claims again, after re-reading the record it writes; a command that was
+    // already queued when this happened is refused instead (claimTournaments).
     this.grantedEpochs.delete(tournamentId);
+    this.deposedAt.set(tournamentId, performance.now());
     const count = (this.fenceRejections.get(tournamentId) ?? 0) + 1;
     this.fenceRejections.set(tournamentId, count);
 
@@ -333,15 +340,46 @@ export class PostgresTournamentStorage implements ITournamentStorage {
    * fenced, and the save would replace it. Claiming first closes it: every write committed after the claim is fenced,
    * and every write committed before it is in the read. A no-op with grants off, or for a tournament already held.
    */
-  async claimTournaments(tournamentIds: string[]): Promise<void> {
-    for (const tournamentId of [...new Set(tournamentIds)].filter(Boolean)) await this.epochFor(tournamentId);
+  async claimTournaments(tournamentIds: string[], { receivedAt }: { receivedAt?: number } = {}): Promise<ClaimResult> {
+    const ids = [...new Set(tournamentIds)].filter(Boolean);
+    // A command that arrived before this process was deposed was routed here under the old placement: claiming for it
+    // would fence the new owner, whose next command would claim back, and the two would trade the tournament until
+    // this queue drained. Refuse the whole command, claiming nothing; a tie goes to the resend.
+    if (receivedAt !== undefined && process.env.CFS_OWNER_EPOCH_GRANTS === 'true') {
+      const refused = ids.filter(
+        (id) => !this.grantedEpochs.has(id) && receivedAt <= (this.deposedAt.get(id) ?? -Infinity),
+      );
+      if (refused.length) {
+        for (const id of refused) this.recordQueuedRefusal(id);
+        return { refused };
+      }
+    }
+    for (const tournamentId of ids) {
+      await this.epochFor(tournamentId);
+      this.deposedAt.delete(tournamentId);
+      this.queuedRefusals.delete(tournamentId);
+    }
+    return {};
+  }
+
+  /** Counts commands refused after a deposition, logged at the same milestones as fence rejections. */
+  private recordQueuedRefusal(tournamentId: string) {
+    const count = (this.queuedRefusals.get(tournamentId) ?? 0) + 1;
+    this.queuedRefusals.set(tournamentId, count);
+    const isMilestone = count === 1 || count === 10 || count === 100 || count === 1000 || count % 50 === 0;
+    const message =
+      `DEPOSED (${count}x): refused a command for tournament ${tournamentId} queued before this process was fenced; ` +
+      `it is answered as fenced and resent to the current owner`;
+    if (isMilestone) this.logger.warn(message);
+    else this.logger.debug(message);
   }
 
   /**
    * The fencing token a save carries. An explicit `ownerEpoch` wins. Otherwise, with CFS_OWNER_EPOCH_GRANTS off (the
    * default) it is 0, exactly as before grants existed. With grants on, the first write of a tournament by this process
    * CLAIMS it: `owner_epoch + 1` on the tournaments row, so every other process's later save at a lower epoch is fenced
-   * (migration 042), and the epoch is kept for this process's later saves.
+   * (migration 042), and the epoch is kept for this process's later saves. The claim also records this process as the
+   * owner (`owner_process`, migration 078), which the router reads to keep the tournament here.
    *
    * The claim runs on its own connection and commits at once, never inside the caller's transaction: a claim rolled
    * back with a failed save would let a second process claim the same epoch, and two owners at one epoch fence
@@ -357,8 +395,8 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const {
       rows: [claimed],
     } = await this.pool.query<{ owner_epoch: string }>(
-      'UPDATE tournaments SET owner_epoch = owner_epoch + 1 WHERE tournament_id = $1 RETURNING owner_epoch::text',
-      [tournamentId],
+      'UPDATE tournaments SET owner_epoch = owner_epoch + 1, owner_process = $2 WHERE tournament_id = $1 RETURNING owner_epoch::text',
+      [tournamentId, CFS_PROCESS_ID],
     );
     if (!claimed) return 0;
     const epoch = Number(claimed.owner_epoch);

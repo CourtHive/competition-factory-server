@@ -6,6 +6,7 @@ import { PostgresProviderStorage } from 'src/storage/postgres/postgres-provider.
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
 import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
+import { withTournamentLock } from 'src/services/tournamentMutex';
 import { executionQueue } from './executionQueue';
 import { mocksEngine } from 'competition-factory';
 import { readFile } from 'node:fs/promises';
@@ -91,6 +92,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership hand-
       '070-write-tournament-rows',
       '071-shard-participants-row',
       '072-match-up-index-lock-free',
+      '078-tournament-owner-process',
     ])
       await peer.query(
         await readFile(join(__dirname, '../../../../storage/postgres/migrations', `${name}.sql`), 'utf8'),
@@ -151,6 +153,65 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('ownership hand-
           // The bug: A's write was acknowledged, and B's save from an earlier read replaced it.
           expect(lateResult().success).toBe(true);
           expect(record.startDate).not.toBe('2031-01-01');
+        }
+      },
+    );
+  }
+
+  for (const refuseQueued of [true, false]) {
+    it(
+      refuseQueued
+        ? 'a command queued at the deposed owner is refused, so the new owner is not fenced back: no bounce'
+        : 'CONTROL, queued commands claim: the deposed owner takes the tournament back and fences the new owner',
+      async () => {
+        vi.stubEnv('CFS_OWNER_EPOCH_GRANTS', 'true');
+        await prepare();
+        const a = facadeOn(poolA);
+        const b = facadeOn(poolB);
+        expect((await executionQueue(rename('A owns it'), {}, a.facade)).success).toBe(true);
+        // The control claims as before this change: no arrival time reaches the claim.
+        const aFacade = Object.create(a.facade) as TournamentStorageService;
+        if (!refuseQueued) aFacade.claimTournaments = (ids: string[]) => a.facade.claimTournaments(ids);
+
+        // A command reaches A and queues behind the tournament lock.
+        let release!: () => void;
+        let locked!: () => void;
+        const held = new Promise<void>((done) => (release = done));
+        const inLock = new Promise<void>((done) => (locked = done));
+        const holder = withTournamentLock([tournamentId], async () => {
+          locked();
+          await held;
+        });
+        await inLock;
+        const queued = executionQueue(rename('queued at A'), {}, aFacade);
+
+        // Meanwhile B takes the tournament, and the write A had in hand is fenced.
+        await b.storage.claimTournaments([tournamentId]);
+        const { tournamentRecord } = await a.storage.findTournamentRecord({ tournamentId });
+        tournamentRecord.startDate = '2031-01-01';
+        expect(await a.storage.saveTournamentRecord({ tournamentRecord })).toMatchObject({ fenced: true });
+        release();
+        await holder;
+
+        const epoch = async () =>
+          Number(
+            (await peer.query('SELECT owner_epoch FROM tournaments WHERE tournament_id = $1', [tournamentId])).rows[0]
+              .owner_epoch,
+          );
+        const queuedResult = await queued;
+        const next = await executionQueue(rename('B writes next'), {}, b.facade);
+        if (refuseQueued) {
+          expect(queuedResult).toMatchObject({ fenced: true });
+          expect(await epoch()).toBe(2);
+          // B is still the owner: its next command is not fenced
+          expect(next.success).toBe(true);
+          expect((await stored()).tournamentName).toBe('B writes next');
+        } else {
+          // the bounce: A claimed again for its queued command, and B's next command is fenced
+          expect(queuedResult.success).toBe(true);
+          expect(await epoch()).toBe(3);
+          expect(next).toMatchObject({ fenced: true });
+          expect((await stored()).tournamentName).toBe('queued at A');
         }
       },
     );

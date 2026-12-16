@@ -74,6 +74,9 @@ d('projection outbox fence and chunking (real Postgres)', () => {
     await pool.query(`CREATE TABLE IF NOT EXISTS projection_queue (
       seq BIGSERIAL PRIMARY KEY, tournament_id TEXT, op TEXT, table_name TEXT, row_key JSONB, row_data JSONB,
       topic TEXT, created_at TIMESTAMPTZ DEFAULT NOW(), snapshot_id TEXT)`);
+    await pool.query(
+      readFileSync(join(__dirname, 'migrations', '077-projection-queue-snapshot-marker-index.sql'), 'utf8'),
+    );
     process.env.PROJECTION_OUTBOX_ENABLED = 'true';
     outbox = new PostgresProjectionOutboxStorage(pool);
   });
@@ -198,6 +201,39 @@ d('projection outbox fence and chunking (real Postgres)', () => {
     } finally {
       locker.release();
       saver.release();
+    }
+  });
+
+  // Migration 077. courthive-query finds a span's markers by `row_key->>'snapshotId'` (projection-consumer.service.ts:
+  // spanBeginIsBehindCursor, applySnapshotSpan); the queries below are its text. Without the index each read every row
+  // the tournament had in the retained queue.
+  it('serves the consumer’s marker lookups from the snapshot-marker index', async () => {
+    const lookups: [string, unknown[]][] = [
+      [
+        `SELECT seq FROM projection_queue
+          WHERE op = $1 AND tournament_id = $2 AND row_key->>'snapshotId' = $3 AND seq < $4
+          ORDER BY seq DESC LIMIT 1`,
+        ['snapshot_begin', 't-1', 'snap-1', 100],
+      ],
+      [
+        `SELECT seq FROM projection_queue
+          WHERE op = $1 AND tournament_id = $2 AND row_key->>'snapshotId' = $3 AND seq > $4
+          ORDER BY seq ASC LIMIT 1`,
+        ['snapshot_end', 't-1', 'snap-1', 1],
+      ],
+    ];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // can the index serve them at all, whatever a tiny table's costs would prefer
+      await client.query('SET LOCAL enable_seqscan = off');
+      for (const [text, values] of lookups) {
+        const plan = (await client.query(`EXPLAIN ${text}`, values)).rows.map((row) => row['QUERY PLAN']).join('\n');
+        expect(plan).toContain('idx_projection_queue_snapshot_marker');
+      }
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
     }
   });
 

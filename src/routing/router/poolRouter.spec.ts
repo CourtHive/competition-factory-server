@@ -1,5 +1,6 @@
 import type { PlacementOverrides, TournamentActivity, TournamentFacts } from '../pools/resolvePool';
 import { PoolRouter, TOURNAMENTS_SPLIT_ACROSS_POOLS, FAILED_FACTS_RETRY_MS } from './poolRouter';
+import { placeBoundedLoad, rendezvousProcess } from '../placement';
 import type { PlacementSource } from '../pools/placementSource';
 import { emptyOverrides } from '../pools/resolvePool';
 import type { UpstreamChoice } from './upstream';
@@ -54,6 +55,7 @@ function setup({
   pools = { present: PRESENT, past: PAST, future: FUTURE } as Record<string, string[]>,
   routeTtlMs = 60_000,
   alive = (href: string) => !!href,
+  processIdOf = (href: string): string | undefined => `pid:${href}`,
 } = {}) {
   const source = new FakeSource();
   const clock = { now: NOW };
@@ -64,11 +66,12 @@ function setup({
     routeTtlMs,
     healthMs: 5_000,
     epsilon: 0.25,
+    keepEpsilon: 0.5,
   };
   const router = new PoolRouter({
     settings,
     source,
-    probe: async (url) => alive(url.href),
+    probe: async (url) => ({ alive: alive(url.href), processId: processIdOf(url.href) }),
     logger: silent,
     now: () => clock.now,
   });
@@ -86,14 +89,18 @@ const archived = (id: string): TournamentFacts => ({ tournamentId: id, startDate
 const upcoming = (id: string): TournamentFacts => ({ tournamentId: id, startDate: day(30), endDate: day(32) });
 
 describe('PoolRouter: which pool', () => {
-  it('routes by the date class, the latch and the override rows', async () => {
+  it('routes by the date class, then activity for an undated tournament, and by the override rows', async () => {
     const { router, source } = setup();
     source.add(live('L'));
     source.add(archived('A'));
     source.add(upcoming('F'));
     source.add(archived('ACTIVE'));
+    source.add(upcoming('BUILDING'));
+    source.add({ tournamentId: 'UNDATED' });
     source.add(archived('PINNED'));
     source.activity.set('ACTIVE', { lastMutationAt: NOW - HOUR });
+    source.activity.set('BUILDING', { lastMutationAt: NOW - HOUR });
+    source.activity.set('UNDATED', { lastMutationAt: NOW - HOUR });
     source.pin('PINNED', 'future');
     await router.start();
     await router.stop();
@@ -101,11 +108,14 @@ describe('PoolRouter: which pool', () => {
     expect(poolOf(await route(router, 'L'))).toBe('present');
     expect(poolOf(await route(router, 'A'))).toBe('past');
     expect(poolOf(await route(router, 'F'))).toBe('future');
-    expect(poolOf(await route(router, 'ACTIVE'))).toBe('present');
+    // Dates outrank activity: a completed tournament being corrected stays in past, one being built in future.
+    expect(poolOf(await route(router, 'ACTIVE'))).toBe('past');
+    expect(poolOf(await route(router, 'BUILDING'))).toBe('future');
+    expect(poolOf(await route(router, 'UNDATED'))).toBe('present');
     expect(poolOf(await route(router, 'PINNED'))).toBe('future');
     // A tournament with no row at all: unknown dates, present (fail toward live).
     expect(poolOf(await route(router, 'NOWHERE'))).toBe('present');
-    expect(router.snapshot().routed.byRule).toMatchObject({ date: 4, activity: 1, override: 1 });
+    expect(router.snapshot().routed.byRule).toMatchObject({ date: 6, activity: 1, override: 1 });
   });
 
   it('a pool that is not configured, or has no live process, falls back to present', async () => {
@@ -330,5 +340,77 @@ describe('PoolRouter: the route cache', () => {
       if (before.get(`t${i}`) !== down) expect(after).toBe(before.get(`t${i}`));
     }
     expect(router.snapshot().pools.present.live).toHaveLength(2);
+  });
+
+  describe('kept on its owner', () => {
+    const MIB = 1024 * 1024;
+    // Four 3 MiB records on three processes: one process must hold two (6 MiB), over the cap (1.25 x 4 = 5 MiB).
+    const HEAVY = ['H0', 'H1', 'H2', 'H3'];
+
+    /** A small tournament that bounded load alone would place away from its plain rendezvous first choice. */
+    function displacedByLoad() {
+      const heavy = HEAVY.map((tournamentId) => ({ tournamentId, load: 3 }));
+      for (let i = 0; i < 1000; i++) {
+        const id = `small-${i}`;
+        const first = rendezvousProcess(id, PRESENT);
+        const placed = placeBoundedLoad([...heavy, { tournamentId: id, load: 0.05 }], PRESENT).byTournament.get(id);
+        if (placed !== first) return { id, first, placed: placed! };
+      }
+      throw new Error('no small tournament is displaced by load: the fixture no longer shows the case');
+    }
+
+    function busyPool(processIdOf?: (href: string) => string | undefined) {
+      const harness = setup(processIdOf ? { processIdOf } : {});
+      for (const id of HEAVY) {
+        harness.source.add(live(id));
+        harness.source.activity.set(id, { lastMutationAt: NOW - HOUR, recordBytes: 3 * MIB });
+      }
+      return harness;
+    }
+
+    it('a tournament claimed where it was first routed stays there once active', async () => {
+      const { id, first, placed } = displacedByLoad();
+      const { router, source } = busyPool();
+      source.add(live(id));
+      await router.start();
+      await router.stop();
+      // Not active yet: plain rendezvous, where its first write claims it.
+      expect(await route(router, id)).toBe(first);
+
+      // Active, owner unknown: bounded load alone moves it (the hand-off the owner record prevents).
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB });
+      await router.refresh();
+      expect(await route(router, id)).toBe(placed);
+
+      // Active, and its claim recorded the process it is on: it stays.
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${first}` });
+      await router.refresh();
+      expect(await route(router, id)).toBe(first);
+    });
+
+    it('a restarted process (a new id) no longer holds its tournaments: they are placed by load', async () => {
+      const { id, first, placed } = displacedByLoad();
+      const ids = new Map(PRESENT.map((href) => [href, `pid:${href}`]));
+      const { router, source } = busyPool((href) => ids.get(href));
+      source.add(live(id));
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${first}` });
+      await router.start();
+      await router.stop();
+      expect(await route(router, id)).toBe(first);
+
+      ids.set(first, `pid:${first}:restarted`);
+      await router.probe();
+      expect(await route(router, id)).toBe(placed);
+    });
+
+    it('an owner that sends no id on its probe is not known: its tournaments are placed by load', async () => {
+      const { id, placed } = displacedByLoad();
+      const { router, source } = busyPool(() => undefined);
+      source.add(live(id));
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: 'pid:unknown' });
+      await router.start();
+      await router.stop();
+      expect(await route(router, id)).toBe(placed);
+    });
   });
 });

@@ -143,6 +143,7 @@ describe.skipIf(!e2eEnabled)('pool routing in front of three CFS processes (real
       routeTtlMs: HOUR,
       healthMs: HOUR,
       epsilon: 0.25,
+      keepEpsilon: 0.5,
       redisUrl,
     };
   }
@@ -277,9 +278,13 @@ describe.skipIf(!e2eEnabled)('pool routing in front of three CFS processes (real
     }
   }, 60_000);
 
-  it('(a) an archive-dated, inactive tournament reaches past; once it has recent activity, present', async () => {
+  it('(a) an archive-dated tournament reaches past, and stays there once it has recent activity (dates outrank activity)', async () => {
     const { tournamentId } = await saveTournament('archive', { startDate: day(-30), endDate: day(-25) });
     const live = await saveTournament('live', { startDate: day(-1), endDate: day(1) });
+
+    const activeTournaments = async () =>
+      ((await fetch(`${routerUrl}${HEALTH_PATH}`).then((r) => r.json())) as any).placement.activeTournaments as number;
+    const activeBefore = await activeTournaments();
 
     // No override, no activity: the dates decide.
     expect((await poolRouter.routeOf(tournamentId)).pool).toBe('past');
@@ -289,23 +294,44 @@ describe.skipIf(!e2eEnabled)('pool routing in front of three CFS processes (real
     });
     expect(first).toEqual({ [past.href]: 1 });
 
-    // That mutation is recorded by the load profile; once the router has read it, the latch holds the tournament in
-    // present, whatever its dates say.
-    for (let i = 0; i < 50 && (await poolRouter.routeOf(tournamentId)).rule !== 'activity'; i++) {
+    // That mutation is recorded by the load profile; once the router has read it, the dates still decide: a tournament
+    // corrected after it ended is served from past.
+    for (let i = 0; i < 50 && (await activeTournaments()) <= activeBefore; i++) {
       await sleep(100);
       await poolRouter.refresh();
     }
-    expect(await poolRouter.routeOf(tournamentId)).toMatchObject({ pool: 'present', rule: 'activity' });
+    expect(await activeTournaments()).toBeGreaterThan(activeBefore);
+    expect(await poolRouter.routeOf(tournamentId)).toMatchObject({ pool: 'past', rule: 'date' });
     const second = await delta(async () => {
       const res = await post('/factory', datesMutation(tournamentId, day(-32), day(-25)), [tournamentId]);
       expect(res.body.success).toBe(true);
     });
-    expect(second).toEqual({ [present.href]: 1 });
+    expect(second).toEqual({ [past.href]: 1 });
 
     expect(await poolRouter.routeOf(live.tournamentId)).toMatchObject({ pool: 'present', rule: 'date' });
     const health = (await fetch(`${routerUrl}${HEALTH_PATH}`).then((r) => r.json())) as any;
     expect(health).toMatchObject({ mode: 'pools', pools: { present: { live: [present.href] } } });
     expect(health.routed.byPool.past).toBeGreaterThanOrEqual(1);
+  });
+
+  it('(f) the claim records the owning process, which its probe names and the router reads with the activity', async () => {
+    const live = await saveTournament('owned', { startDate: day(-1), endDate: day(1) });
+    const res = await post('/factory', datesMutation(live.tournamentId, day(-2), day(1)), [live.tournamentId]);
+    expect(res.body.success).toBe(true);
+
+    const probed = await probeUpstream(new URL(present.href));
+    expect(probed.alive).toBe(true);
+    expect(probed.processId).toMatch(/^[0-9a-f-]{36}$/);
+    // Each CFS process has its own id.
+    expect((await probeUpstream(new URL(past.href))).processId).not.toBe(probed.processId);
+
+    const source = postgresPlacementSource(db);
+    let activity = await source.readActivity(48);
+    for (let i = 0; i < 50 && !activity.get(live.tournamentId); i++) {
+      await sleep(100);
+      activity = await source.readActivity(48);
+    }
+    expect(activity.get(live.tournamentId)?.ownerProcess).toBe(GRANTS ? probed.processId : undefined);
   });
 
   it('(b) an override moves a tournament to another pool, and after the invalidation its next mutation lands there', async () => {

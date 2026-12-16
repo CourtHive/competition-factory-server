@@ -90,6 +90,7 @@ describe('parseRouterSettings: pools', () => {
       routeTtlMs: 60_000,
       healthMs: 5_000,
       epsilon: 0.25,
+      keepEpsilon: 0.5,
       redisUrl: undefined,
     });
   });
@@ -102,6 +103,7 @@ describe('parseRouterSettings: pools', () => {
       CFS_ROUTER_ROUTE_TTL_SECONDS: '2',
       CFS_ROUTER_HEALTH_SECONDS: '1',
       CFS_ROUTER_EPSILON: '0',
+      CFS_ROUTER_KEEP_EPSILON: '0.3',
       REDIS_URL: 'redis://127.0.0.1:6379/3',
     }).pools;
     expect(pools).toMatchObject({
@@ -110,8 +112,22 @@ describe('parseRouterSettings: pools', () => {
       routeTtlMs: 2_000,
       healthMs: 1_000,
       epsilon: 0,
+      keepEpsilon: 0.3,
       redisUrl: 'redis://127.0.0.1:6379/3',
     });
+  });
+
+  it('the keep slack defaults to twice the slack, and may not be below it', () => {
+    const pools = (extra: Record<string, string>) =>
+      parseRouterSettings({ CFS_ROUTER_POOLS: 'present=http://10.0.0.1:8383', ...extra }).pools;
+    expect(pools({ CFS_ROUTER_EPSILON: '0.1' })).toMatchObject({ epsilon: 0.1, keepEpsilon: 0.2 });
+    expect(
+      problemsOf({
+        CFS_ROUTER_POOLS: 'present=http://10.0.0.1:8383',
+        CFS_ROUTER_EPSILON: '0.5',
+        CFS_ROUTER_KEEP_EPSILON: '0.2',
+      }),
+    ).toEqual([expect.stringContaining('CFS_ROUTER_KEEP_EPSILON=0.2 is below CFS_ROUTER_EPSILON=0.5')]);
   });
 
   it('without pools, pass-through settings carry no pools', () => {

@@ -14,6 +14,7 @@ import {
 } from './interfaces/projection-outbox-storage.interface';
 import {
   TOURNAMENT_STORAGE,
+  type ClaimResult,
   type FootprintNarrowing,
   type FootprintRowScope,
   type FootprintSaveBasis,
@@ -53,8 +54,8 @@ export class TournamentStorageService {
   // --- Read-through (no side-effects) ---
 
   /** Take ownership before a read for a write (ITournamentStorage.claimTournaments); a no-op without grants. */
-  async claimTournaments(tournamentIds: string[]): Promise<void> {
-    await this.tournamentStorage.claimTournaments?.(tournamentIds);
+  async claimTournaments(tournamentIds: string[], options?: { receivedAt?: number }): Promise<ClaimResult | void> {
+    return this.tournamentStorage.claimTournaments?.(tournamentIds, options);
   }
 
   readerForTournament(tournamentId: string) {
