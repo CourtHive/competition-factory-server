@@ -1,7 +1,7 @@
 import { subscribePlacementInvalidations, type PlacementSubscription } from '../pools/placementInvalidation';
+import { placeBoundedLoad, rendezvousProcess, type PlacementTournament } from '../placement';
 import type { UpstreamChoice, UpstreamChoiceInput, UpstreamRefusal } from './upstream';
 import type { PlacementInvalidation } from '../pools/placementInvalidation';
-import { placeBoundedLoad, rendezvousProcess } from '../placement';
 import type { PlacementSource } from '../pools/placementSource';
 import { PRESENT_POOL, type PoolSettings } from './settings';
 import type { ProbeUpstream } from './upstreamHealth';
@@ -30,10 +30,16 @@ import {
  *   `CFS_ROUTER_ROUTE_TTL_SECONDS`. An expired entry keeps serving while it is read again in the background, so a
  *   request never waits on Postgres for a tournament the router already knows.
  * - The placement within each pool: bounded-load rendezvous (`placement.ts`) over the pool's live processes, recomputed
- *   on every refresh, invalidation and change in the live set, never per request. Its population is the tournaments
- *   in shared state (the activity and the override rows), the same on every router instance, so two routers place a
- *   busy tournament on the same process. Every other tournament (cold, read-only traffic) takes the first process of
- *   its plain rendezvous ranking, which is deterministic too.
+ *   on every refresh, invalidation and change in the live set (or in a process's id), never per request. Its
+ *   population is the tournaments in shared state (the activity and the override rows), the same on every router
+ *   instance, so two routers place a busy tournament on the same process. Every other tournament (cold, read-only
+ *   traffic) takes the first process of its plain rendezvous ranking, which is deterministic too.
+ * - STICKY: an active tournament stays on the process that owns it now (the activity's `ownerProcess`, written by the
+ *   claim; each process reports its id on the health probe) until that process holds more than `(1 + keepEpsilon)`
+ *   times the pool's average. Without this, a tournament first routed by plain rendezvous and claimed there was moved
+ *   as soon as its activity put it in the population, and one tournament joining or growing could move others: each
+ *   move a hand-off that refuses and resends the old owner's queued commands. The owner is shared state too, so routers
+ *   still agree.
  * - Routes: memoised per tournament from the above, and dropped whenever any of it changes.
  *
  * LINKED TOURNAMENTS are placed as one group under the group key (the smallest member id): the same pool, and the same
@@ -107,6 +113,9 @@ export class PoolRouter {
   private readonly pools: Map<string, URL[]>;
   private readonly upstreamByHref = new Map<string, URL>();
   private readonly live = new Map<string, boolean>();
+  /** process href -> the id its last probe reported, and the reverse, for the owners in the activity. */
+  private readonly processIdByHref = new Map<string, string>();
+  private hrefByProcessId = new Map<string, string>();
   private readonly facts = new Map<string, FactsEntry>();
   private readonly pending = new Map<string, Promise<void>>();
   private overrides: PlacementOverrides = emptyOverrides();
@@ -207,13 +216,20 @@ export class PoolRouter {
       [...this.upstreamByHref.values()].map(async (url) => [url.href, await this.options.probe(url)] as const),
     );
     let changed = false;
-    for (const [href, alive] of results) {
+    for (const [href, { alive, processId }] of results) {
+      if (alive && processId && this.processIdByHref.get(href) !== processId) {
+        // A new id is a (re)started process: the tournaments its previous run owned are no longer held there.
+        changed = true;
+        this.processIdByHref.set(href, processId);
+      }
       if (this.live.get(href) === alive) continue;
       changed = true;
       this.live.set(href, alive);
       this.options.logger.warn(`placement: ${href} is ${alive ? 'back' : 'not answering'}; re-placing its pool`);
     }
-    if (changed) this.rebuild();
+    if (!changed) return;
+    this.hrefByProcessId = new Map([...this.processIdByHref].map(([href, id]) => [id, href]));
+    this.rebuild();
   }
 
   async start(): Promise<void> {
@@ -378,31 +394,42 @@ export class PoolRouter {
   private rebuild() {
     this.routes.clear();
     this.placements = new Map();
-    const groups = new Map<string, Map<string, number>>();
+    const groups = new Map<string, Map<string, PlacementTournament>>();
     for (const id of this.population()) {
       const entry = this.facts.get(id);
       const route = this.computeRoute(id, entry?.facts ?? { tournamentId: id });
       if (!route?.groupKey) continue;
-      const inPool = groups.get(route.pool) ?? new Map<string, number>();
+      const inPool = groups.get(route.pool) ?? new Map<string, PlacementTournament>();
       groups.set(route.pool, inPool);
       if (inPool.has(route.groupKey)) continue;
-      inPool.set(
-        route.groupKey,
-        route.members.reduce((sum, member) => sum + this.loadOf(member), 0),
-      );
+      inPool.set(route.groupKey, {
+        tournamentId: route.groupKey,
+        load: route.members.reduce((sum, member) => sum + this.loadOf(member), 0),
+        current: this.ownerOf(route.members),
+      });
     }
+    const { epsilon, keepEpsilon } = this.options.settings;
     const placements = new Map<string, Map<string, string>>();
     for (const [pool, inPool] of groups) {
       const processes = this.liveOf(pool);
       if (!processes.length) continue;
-      const tournaments = [...inPool].map(([tournamentId, load]) => ({ tournamentId, load }));
-      placements.set(
-        pool,
-        placeBoundedLoad(tournaments, processes, { epsilon: this.options.settings.epsilon }).byTournament,
-      );
+      placements.set(pool, placeBoundedLoad([...inPool.values()], processes, { epsilon, keepEpsilon }).byTournament);
     }
     this.placements = placements;
     this.routes.clear();
+  }
+
+  /**
+   * The process a linked group is on now: the first member, in group order, whose recorded owner is a process this
+   * router has probed. Members are claimed together (one process serves the group), so they normally agree.
+   */
+  private ownerOf(members: readonly string[]): string | undefined {
+    for (const member of members) {
+      const owner = this.activity.get(member)?.ownerProcess;
+      const href = owner === undefined ? undefined : this.hrefByProcessId.get(owner);
+      if (href) return href;
+    }
+    return undefined;
   }
 
   private loadOf(tournamentId: string): number {

@@ -63,6 +63,8 @@ export interface TournamentActivity {
   lastMutationAt: number;
   /** The largest record size its mutations recorded, when known. */
   recordBytes?: number;
+  /** The id of the CFS process that claimed it last (`tournaments.owner_process`), when known. In-pool placement only. */
+  ownerProcess?: string;
 }
 
 export interface PoolResolution {

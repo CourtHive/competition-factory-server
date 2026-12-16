@@ -1,0 +1,13 @@
+-- 078-tournament-owner-process.sql
+-- AFFECTS: end-users
+-- Which CFS process owns a tournament, written by the claim that bumps owner_epoch (042), in the same UPDATE.
+--
+-- The router keeps each active tournament on its current owner rather than re-placing the pool's tournaments by load on
+-- every refresh: each re-placement is an ownership hand-off (a claim, a fenced old owner, its queued commands resent).
+-- Two or more routers must agree on the owner, so it is shared state, read with the activity the router already reads.
+-- The value is the claiming process's start-up id (src/common/processIdentity.ts), which each process reports on its
+-- health probe. It is a placement hint, never a fence: correctness still rests on owner_epoch alone.
+--
+-- end-users: tournaments is the live table. ADD COLUMN with no default is metadata-only and rewrites nothing; existing
+-- rows read NULL (owner unknown) until their next claim. Nullable, so a process that does not write it fails nothing.
+ALTER TABLE tournaments ADD COLUMN IF NOT EXISTS owner_process TEXT;

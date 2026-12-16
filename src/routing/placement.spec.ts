@@ -124,3 +124,95 @@ describe('bounded-load placement', () => {
     );
   });
 });
+
+describe('bounded-load placement with current owners', () => {
+  const withOwners = (corpus: PlacementTournament[], placed: Map<string, string>) =>
+    corpus.map((t) => ({ ...t, current: placed.get(t.tournamentId) }));
+  const moved = (corpus: PlacementTournament[], before: Map<string, string>, after: Map<string, string>) =>
+    corpus.filter((t) => before.has(t.tournamentId) && before.get(t.tournamentId) !== after.get(t.tournamentId));
+
+  // The rig's lifecycle mix: one busy small tournament, a few 1-2 MiB records and many small ones.
+  const corpus = (): PlacementTournament[] =>
+    ids(18).map((tournamentId, i) => ({ tournamentId, load: i === 0 ? 0.05 : [1, 2].includes(i % 6) ? 2 : 0.2 }));
+
+  it('a tournament joining moves others under bounded load alone, and none when owners are kept', () => {
+    const pool = processes(14);
+    const before = placeBoundedLoad(corpus(), pool).byTournament;
+    // Joiners whose arrival re-places someone else when nothing is kept: the instability being fixed.
+    const disruptive = ids(40, 'joiner').filter((joiner) => {
+      const grown = [...corpus(), { tournamentId: joiner, load: 2 }];
+      return moved(corpus(), before, placeBoundedLoad(grown, pool).byTournament).length > 0;
+    });
+    expect(disruptive.length).toBeGreaterThan(0);
+    for (const joiner of disruptive) {
+      const grown = [...withOwners(corpus(), before), { tournamentId: joiner, load: 2 }];
+      expect(moved(corpus(), before, placeBoundedLoad(grown, pool).byTournament)).toEqual([]);
+    }
+  });
+
+  it('records growing move nothing while their processes stay within the keep cap', () => {
+    const pool = processes(10);
+    const start = ids(200).map((tournamentId, i) => ({ tournamentId, load: (i % 5) + 1 }));
+    const before = placeBoundedLoad(start, pool).byTournament;
+    const grown = start.map((t, i) => (i % 7 === 0 ? { ...t, load: t.load! * 1.3 } : t));
+    expect(moved(start, before, placeBoundedLoad(grown, pool).byTournament).length).toBeGreaterThan(0);
+    const after = placeBoundedLoad(withOwners(grown, before), pool);
+    expect(moved(start, before, after.byTournament)).toEqual([]);
+  });
+
+  it('a process holding more than the keep cap keeps its heaviest tournaments up to the cap and sheds the rest', () => {
+    const pool = processes(4);
+    const all = ids(40).map((tournamentId, i) => ({ tournamentId, load: (i % 4) + 1, current: 'cfs-0' }));
+    const { byTournament, loads } = placeBoundedLoad(all, pool, { epsilon: 0.25, keepEpsilon: 0.5 });
+    const average = all.reduce((sum, t) => sum + t.load, 0) / pool.length;
+    expect(loads.get('cfs-0')).toBeLessThanOrEqual(1.5 * average);
+    expect(loads.get('cfs-0')).toBeGreaterThan(1.25 * average);
+    // Total 100 over 4 processes: average 25, keep cap 37.5. Heaviest first: nine 4s (36), then a 1 still fits (37).
+    const kept = all.filter((t) => byTournament.get(t.tournamentId) === 'cfs-0').map((t) => t.load);
+    expect(kept.sort()).toEqual([1, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+    for (const p of pool.slice(1)) expect(loads.get(p)).toBeLessThanOrEqual(1.25 * average + 4);
+  });
+
+  it('a giant stays on its process rather than move for being larger than the cap', () => {
+    const pool = processes(4);
+    // An owner that is not the giant's first choice, so plain placement would move it.
+    const owner = pool.find((p) => p !== rendezvousProcess('giant', pool))!;
+    const all = [
+      { tournamentId: 'giant', load: 50, current: owner },
+      ...ids(8).map((tournamentId) => ({ tournamentId })),
+    ];
+    expect(placeBoundedLoad(all, pool).byTournament.get('giant')).toBe(owner);
+  });
+
+  it('an owner that is not in the pool (gone, or never probed) is ignored: placed by load as before', () => {
+    const pool = processes(5);
+    const start = ids(60).map((tournamentId, i) => ({ tournamentId, load: (i % 3) + 1 }));
+    const plain = placeBoundedLoad(start, pool).byTournament;
+    const owned = placeBoundedLoad(
+      start.map((t) => ({ ...t, current: 'cfs-gone' })),
+      pool,
+    ).byTournament;
+    expect([...owned]).toEqual([...plain]);
+  });
+
+  it('a process leaving moves only its own tournaments when owners are kept', () => {
+    const pool = processes(10);
+    const start = ids(500).map((tournamentId, i) => ({ tournamentId, load: (i % 5) + 1 }));
+    const before = placeBoundedLoad(start, pool).byTournament;
+    const after = placeBoundedLoad(
+      withOwners(start, before),
+      pool.filter((p) => p !== 'cfs-3'),
+    ).byTournament;
+    const others = start.filter((t) => before.get(t.tournamentId) !== 'cfs-3');
+    expect(moved(others, before, after)).toEqual([]);
+  });
+
+  it('is deterministic whatever order the tournaments arrive in, and refuses a keep cap below the cap', () => {
+    const pool = processes(6);
+    const start = ids(80).map((tournamentId, i) => ({ tournamentId, load: (i % 4) + 1, current: `cfs-${i % 2}` }));
+    const forward = placeBoundedLoad(start, pool).byTournament;
+    const reversed = placeBoundedLoad([...start].reverse(), pool).byTournament;
+    for (const t of start) expect(reversed.get(t.tournamentId)).toBe(forward.get(t.tournamentId));
+    expect(() => placeBoundedLoad([], ['p'], { epsilon: 0.5, keepEpsilon: 0.25 })).toThrow('INVALID_KEEP_EPSILON');
+  });
+});
