@@ -20,8 +20,8 @@ const USER_CONTEXT: any = {
   actingProviderId: 'managed',
 };
 
-function makeFactoryService(create: (row: any) => Promise<any>) {
-  const tournamentStorageService: any = { saveTournamentRecords: vi.fn().mockResolvedValue({ success: true }) };
+function makeFactoryService(create: (row: any) => Promise<any>, saveResult: any = { success: true }) {
+  const tournamentStorageService: any = { saveTournamentRecords: vi.fn().mockResolvedValue(saveResult) };
   const snapshotProjection: any = new SnapshotProjectionService({ isEnabled: false, enqueue: vi.fn() } as any);
   const mutationServices: any = new MutationServicesService(
     { isEnabled: false, enqueue: vi.fn() } as any,
@@ -92,5 +92,15 @@ describe('FactoryService.generateTournamentRecord provisioner stamp', () => {
       `Provisioner stamp failed for ${result.tournamentRecord.tournamentId}: row write refused`,
       'FactoryService',
     );
+  });
+
+  it('a save the storage layer refuses is returned, not reported as created, and nothing is stamped', async () => {
+    const refusal = { error: { code: 'FENCED', message: 'owner epoch moved' } };
+    const { svc, tournamentProvisionerStorage } = makeFactoryService(() => Promise.resolve(), refusal);
+
+    const result: any = await svc.generateTournamentRecord({}, USER, USER_CONTEXT, PROVISIONER);
+    expect(result).toEqual(refusal);
+    expect(result.success).toBeUndefined();
+    expect(tournamentProvisionerStorage.create).not.toHaveBeenCalled();
   });
 });

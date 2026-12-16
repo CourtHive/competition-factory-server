@@ -497,7 +497,7 @@ export class FactoryService {
     // the tournament exists at all — today it learns nothing. Locked for the
     // same reason as /factory/save: a caller may pin an existing tournamentId
     // via tournamentAttributes, which makes this a replace.
-    await withTournamentLock(Object.keys(tournamentRecords), async () => {
+    const saveResult = await withTournamentLock(Object.keys(tournamentRecords), async () => {
       const saveResult = await this.tournamentStorageService.saveTournamentRecords({
         tournamentRecords,
         projectionMode: 'snapshot',
@@ -508,6 +508,9 @@ export class FactoryService {
       }
       return saveResult;
     });
+    // A refusal the storage layer returns (a fenced owner epoch, a missing provider) is the caller's answer: the
+    // tournament does not exist, so it is not stamped and not reported as created.
+    if (!saveResult?.success) return saveResult ?? { error: 'generated tournament was not saved' };
 
     // Provisioner ownership stamp — fail-soft: the tournament exists either
     // way; the row is metadata for audit + multi-tenant queries. Awaited so
