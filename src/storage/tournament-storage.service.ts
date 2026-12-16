@@ -22,6 +22,7 @@ import {
   type ITournamentStorage,
 } from './interfaces/tournament-storage.interface';
 
+import { expectedFor } from './postgres/postgres-tournament.storage';
 import { toRow } from 'src/storage/postgres/calendarTournamentRow';
 import { withTournamentLock } from 'src/services/tournamentMutex';
 import { getCalendarEntry } from 'src/helpers/getCalendarEntry';
@@ -104,13 +105,19 @@ export class TournamentStorageService {
     tournamentRecord,
     ownerEpoch,
     userId,
+    expectedServerUpdatedAt,
   }: {
     tournamentRecord: any;
     ownerEpoch?: number;
     userId?: string;
+    expectedServerUpdatedAt?: string | null;
   }) {
     return this.saveWithIndexes(tournamentRecord, userId, () =>
-      this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch }),
+      this.tournamentStorage.saveTournamentRecord({
+        tournamentRecord,
+        ownerEpoch,
+        ...(expectedServerUpdatedAt !== undefined && { expectedServerUpdatedAt }),
+      }),
     );
   }
 
@@ -221,6 +228,8 @@ export class TournamentStorageService {
     projectionMode: 'deltas' | 'snapshot';
     ownerEpoch?: number;
     userId?: string;
+    /** Per tournament: write only if its row is still at this `serverUpdatedAt` (null: does not exist yet). */
+    expectedServerUpdatedAt?: Record<string, string | null>;
   }) {
     const tournamentRecords = this.extractTournamentRecords(params);
     // Per-tournament serialised byte size, surfaced for the load profile
@@ -235,6 +244,7 @@ export class TournamentStorageService {
         tournamentRecord: tournamentRecords[tournamentId],
         ownerEpoch: params.ownerEpoch,
         userId: params.userId,
+        expectedServerUpdatedAt: expectedFor(params.expectedServerUpdatedAt, tournamentId),
       });
       if (result.error) return result;
       bytes[tournamentId] = result.bytes ?? 0;

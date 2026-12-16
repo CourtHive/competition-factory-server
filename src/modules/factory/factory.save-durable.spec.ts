@@ -173,6 +173,37 @@ describe.each(STORAGE_LAYOUTS)(
       expect((await stored())[0].name).toBe('Current copy');
     });
 
+    it('refuses a conditional save when another process writes between its check and its write', async () => {
+      await save({ tournamentRecord: record('Original') });
+      const seen = await serverUpdatedAt();
+      // The lock is this process's only: a second process (its own pool) saves after the check has passed.
+      const otherPool = new Pool({ ...getPostgresConfig(), options: `-c search_path=${schema}`, max: 1 });
+      const otherProcess = new PostgresTournamentStorage(otherPool);
+      // The access gate reads the same time before the lock; only the check inside the lock is followed by the write.
+      const read = facade.fetchTournamentUpdatedAt.bind(facade);
+      let interleaved = 0;
+      const spy = vi.spyOn(facade, 'fetchTournamentUpdatedAt').mockImplementation(async (args) => {
+        // Read the caller before the first await: after it, the stack no longer reaches the service.
+        const inCheck = new Error().stack?.includes('unexpectedServerUpdatedAt');
+        const answer = await read(args);
+        if (inCheck) {
+          interleaved += 1;
+          await otherProcess.saveTournamentRecord({ tournamentRecord: record('Other process') });
+        }
+        return answer;
+      });
+      try {
+        await expect(
+          save({ tournamentRecord: record('Stale copy'), expectedServerUpdatedAt: { 'ts-1': seen } }),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(interleaved).toBe(1);
+        expect((await stored())[0].name).toBe('Other process');
+      } finally {
+        spy.mockRestore();
+        await otherPool.end();
+      }
+    });
+
     it('treats a null expectation as "must not exist yet"', async () => {
       const created: any = await save({
         tournamentRecord: record('Created'),

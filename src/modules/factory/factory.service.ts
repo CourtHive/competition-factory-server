@@ -625,10 +625,13 @@ export class FactoryService {
           createdIds,
         });
 
+        // The check above answers the common case with the stored time; the write is conditional too, so a write
+        // from another process between that check and this save is refused rather than overwritten.
         const saveResult = await this.tournamentStorageService.saveTournamentRecords({
           tournamentRecords,
           projectionMode: 'snapshot',
           userId,
+          ...(params?.expectedServerUpdatedAt && { expectedServerUpdatedAt: params.expectedServerUpdatedAt }),
         });
         if (!saveResult?.success) return saveResult;
 
