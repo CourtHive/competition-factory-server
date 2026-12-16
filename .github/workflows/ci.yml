@@ -25,8 +25,22 @@ permissions:
 
 jobs:
   verify:
-    name: lint · types · test · build
+    # Two legs, in parallel. The first is the gate `main` requires by this exact name. The second runs the full suite
+    # once more against a database set up as production is for sharding by default (CFS_TEST_SHARD_NEW_TOURNAMENTS:
+    # enable-record-sharding.sql, then shard-new-tournaments.sql), so every tournament a spec creates is sharded. The
+    # checks that do not depend on the database run only in the first.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lint · types · test · build
+            checks: true
+            shardNewTournaments: 'false'
+          - name: test · new tournaments sharded
+            checks: false
+            shardNewTournaments: 'true'
 
     # Postgres and Redis so the FULL suite runs here, end-to-end specs included. Images match
     # this repo's own docker-compose.yml and Guidon's compose/services.yml — three definitions of
@@ -83,6 +97,7 @@ jobs:
       # The pattern excludes `@pnpm/exe.<platform>` — those are legitimate optional deps of `pnpm`
       # itself and every clean lockfile holds 24 of them, so the obvious grep fails every repo.
       - name: Lockfiles must not carry an @pnpm/exe block
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         run: |
           locks=$(git ls-files '*pnpm-lock.yaml')
@@ -130,6 +145,7 @@ jobs:
         run: pnpm install --no-frozen-lockfile
 
       - name: Lint
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         run: pnpm lint
 
@@ -139,10 +155,12 @@ jobs:
       #
       # `pnpm format` fixes anything this flags.
       - name: Format check
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         run: pnpm format:check
 
       - name: Check types
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         run: pnpm check-types
 
@@ -197,6 +215,7 @@ jobs:
           # nothing with the suite's other workers. Skipped before this flag: the guards that prove a sharded record
           # reassembles byte-for-byte never ran on a PR.
           STORAGE_LAYOUT_DB_TESTS: 'true'
+          CFS_TEST_SHARD_NEW_TOURNAMENTS: ${{ matrix.shardNewTournaments }}
         run: pnpm test
 
       # The projection outbox's opt-in real-Postgres specs. Each skips unless its flag is set, so
@@ -207,6 +226,7 @@ jobs:
       # process.env, and projection-verify clears the shared projection_queue table, which would
       # race the full suite's other workers. Run alone, the two files touch nothing else.
       - name: Test (projection outbox, real Postgres)
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         env:
           APP_NAME: competition-factory-server-ci
@@ -228,5 +248,6 @@ jobs:
         run: pnpm exec vitest run src/storage/postgres/projectionOutboxFence.e2e.spec.ts src/storage/postgres/projectionDeltaRequests.e2e.spec.ts src/tests/projection-verify.e2e.spec.ts
 
       - name: Build
+        if: ${{ matrix.checks }}
         working-directory: competition-factory-server
         run: pnpm build

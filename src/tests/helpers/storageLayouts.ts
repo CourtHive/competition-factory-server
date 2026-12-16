@@ -19,13 +19,14 @@ const SCRIPTS = join(__dirname, '..', '..', 'scripts', 'sharding');
 
 /**
  * Put a scratch schema (the pool's search_path) in `layout`: for `sharded`, record sharding enabled and every new
- * tournament created sharded, with the operator scripts production uses. Run after the migrations, before any
+ * tournament created sharded, with the operator scripts production uses (enable-record-sharding.sql, then
+ * shard-new-tournaments.sql). Run after the migrations, before any
  * tournament is written.
  */
 export async function useStorageLayout(pool: Pool | PoolClient, layout: StorageLayout): Promise<void> {
   if (layout === 'document') return;
   await pool.query(await readFile(join(SCRIPTS, 'enable-record-sharding.sql'), 'utf8'));
-  await pool.query(await readFile(join(SCRIPTS, 'shard-every-tournament.sql'), 'utf8'));
+  await pool.query(await readFile(join(SCRIPTS, 'shard-new-tournaments.sql'), 'utf8'));
 }
 
 /** The stored tournament record, assembled by CFS's own reader whatever its layout. */
