@@ -27,9 +27,18 @@ export interface PlacementTournament {
   current?: string;
 }
 
+/**
+ * How a tournament's process was decided. `kept`: it stays on its current owner. `displaced`: its owner is live in
+ * the pool but would exceed the keep cap. `ownerNotInPool`: its owner is not one of the pool's live processes.
+ * `noOwner`: no current owner was given.
+ */
+export type PlacementDecision = 'kept' | 'displaced' | 'ownerNotInPool' | 'noOwner';
+
 export interface Placement {
   /** tournamentId -> process. */
   byTournament: Map<string, string>;
+  /** tournamentId -> how its process was decided. */
+  decisions: Map<string, PlacementDecision>;
   /** process -> summed load placed on it (every process of the pool, zero included). */
   loads: Map<string, number>;
   /** The cap each process was held to: (1 + epsilon) times the average load per process. */
@@ -85,6 +94,7 @@ export function placeBoundedLoad(
   const keepCapacity = (1 + keepEpsilon) * average;
   const loads = new Map(processes.map((p) => [p, 0]));
   const byTournament = new Map<string, string>();
+  const decisions = new Map<string, PlacementDecision>();
   const ids = new Set<string>();
 
   const ordered = [...weighted].sort((a, b) => b.load - a.load || a.tournamentId.localeCompare(b.tournamentId));
@@ -94,9 +104,20 @@ export function placeBoundedLoad(
   }
 
   for (const { tournamentId, load, current } of ordered) {
-    if (current === undefined || !loads.has(current)) continue;
+    if (current === undefined) {
+      decisions.set(tournamentId, 'noOwner');
+      continue;
+    }
+    if (!loads.has(current)) {
+      decisions.set(tournamentId, 'ownerNotInPool');
+      continue;
+    }
     const held = loads.get(current)!;
-    if (held > 0 && held + load > keepCapacity) continue;
+    if (held > 0 && held + load > keepCapacity) {
+      decisions.set(tournamentId, 'displaced');
+      continue;
+    }
+    decisions.set(tournamentId, 'kept');
     byTournament.set(tournamentId, current);
     loads.set(current, held + load);
   }
@@ -110,7 +131,7 @@ export function placeBoundedLoad(
     byTournament.set(tournamentId, chosen);
     loads.set(chosen, (loads.get(chosen) ?? 0) + load);
   }
-  return { byTournament, loads, capacity };
+  return { byTournament, decisions, loads, capacity };
 }
 
 function loadOf(tournament: PlacementTournament): number {
