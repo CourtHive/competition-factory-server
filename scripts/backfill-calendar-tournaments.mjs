@@ -45,6 +45,10 @@
 
 import { queryGovernor } from 'competition-factory';
 import pg from 'pg';
+import { loadRecordReader, readStoredRecord } from './lib/storedRecord.mjs';
+
+// CFS's own record reader: either storage layout (a sharded tournament's tournaments.data is NULL).
+const readTournamentRows = loadRecordReader();
 
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
@@ -70,7 +74,8 @@ function buildEntry(tournamentRecord) {
   const createdByUserId = (tournamentRecord.extensions ?? []).find((e) => e?.name === 'createdByUserId')?.value;
   let published = false;
   try {
-    published = queryGovernor.getPublishState({ tournamentRecord })?.publishState?.tournament?.status?.published === true;
+    published =
+      queryGovernor.getPublishState({ tournamentRecord })?.publishState?.tournament?.status?.published === true;
   } catch {
     // A malformed record must not take down the backfill; withhold rather than expose.
   }
@@ -135,8 +140,8 @@ async function collectFromBlobs(providers) {
 
 /** Keep the copy whose provider matches the record's own parentOrganisation. */
 async function resolveDuplicate(tournamentId, list) {
-  const { rows } = await pool.query('SELECT data FROM tournaments WHERE tournament_id = $1', [tournamentId]);
-  const ownerId = rows[0]?.data?.parentOrganisation?.organisationId;
+  const { record } = await readStoredRecord(pool, readTournamentRows, tournamentId);
+  const ownerId = record?.parentOrganisation?.organisationId;
   const winner = list.find((claim) => claim.provider.organisationId === ownerId);
   return { winner: winner ?? list[0], ownerId, arbitrary: !winner };
 }
@@ -145,18 +150,47 @@ function toRowValues(entry, provider) {
   const t = entry.tournament ?? {};
   const identity = {};
   for (const key of [
-    'formalName', 'promotionalName', 'tournamentLevel', 'tournamentRank', 'tournamentTier',
-    'hostCountryCode', 'localTimeZone', 'activeDates', 'updatedAt', 'parentOrganisation',
+    'formalName',
+    'promotionalName',
+    'tournamentLevel',
+    'tournamentRank',
+    'tournamentTier',
+    'hostCountryCode',
+    'localTimeZone',
+    'activeDates',
+    'updatedAt',
+    'parentOrganisation',
   ]) {
     if (t[key] !== undefined) identity[key] = t[key];
   }
 
   const MAPPED = new Set([
-    'tournamentId', 'tournamentName', 'startDate', 'endDate', 'tournamentStatus', 'tournamentImageURL',
-    'eventInfo', 'onlineResources', 'venues', 'registrationProfile', 'tournamentContacts',
-    'tournamentAddress', 'publishState', 'timeItemValues', 'notes', ...Object.keys(identity),
-    'formalName', 'promotionalName', 'tournamentLevel', 'tournamentRank', 'tournamentTier',
-    'hostCountryCode', 'localTimeZone', 'activeDates', 'updatedAt', 'parentOrganisation',
+    'tournamentId',
+    'tournamentName',
+    'startDate',
+    'endDate',
+    'tournamentStatus',
+    'tournamentImageURL',
+    'eventInfo',
+    'onlineResources',
+    'venues',
+    'registrationProfile',
+    'tournamentContacts',
+    'tournamentAddress',
+    'publishState',
+    'timeItemValues',
+    'notes',
+    ...Object.keys(identity),
+    'formalName',
+    'promotionalName',
+    'tournamentLevel',
+    'tournamentRank',
+    'tournamentTier',
+    'hostCountryCode',
+    'localTimeZone',
+    'activeDates',
+    'updatedAt',
+    'parentOrganisation',
   ]);
   const remainder = {};
   for (const key of Object.keys(t)) if (!MAPPED.has(key) && t[key] !== undefined) remainder[key] = t[key];
@@ -165,27 +199,65 @@ function toRowValues(entry, provider) {
   const json = (v) => (v === undefined ? null : JSON.stringify(v));
 
   return [
-    entry.tournamentId, provider.organisationId, provider.organisationAbbreviation ?? null,
-    t.tournamentName ?? null, entry.searchText ?? (t.tournamentName ?? '').toLowerCase(),
-    dateOnly(t.startDate), dateOnly(t.endDate), t.tournamentStatus ?? null, entry.published === true,
-    Array.isArray(t.eventInfo) ? t.eventInfo.length : null, t.timeItemValues?.TMX?.offline ?? null,
-    entry.createdByUserId ?? null, t.tournamentImageURL ?? null,
-    json(identity), json(t.onlineResources), json(t.eventInfo), json(t.venues),
-    json(t.registrationProfile), json(t.tournamentContacts), json(t.tournamentAddress),
-    json(t.publishState), json(t.timeItemValues), t.notes ?? null, json(remainder),
+    entry.tournamentId,
+    provider.organisationId,
+    provider.organisationAbbreviation ?? null,
+    t.tournamentName ?? null,
+    entry.searchText ?? (t.tournamentName ?? '').toLowerCase(),
+    dateOnly(t.startDate),
+    dateOnly(t.endDate),
+    t.tournamentStatus ?? null,
+    entry.published === true,
+    Array.isArray(t.eventInfo) ? t.eventInfo.length : null,
+    t.timeItemValues?.TMX?.offline ?? null,
+    entry.createdByUserId ?? null,
+    t.tournamentImageURL ?? null,
+    json(identity),
+    json(t.onlineResources),
+    json(t.eventInfo),
+    json(t.venues),
+    json(t.registrationProfile),
+    json(t.tournamentContacts),
+    json(t.tournamentAddress),
+    json(t.publishState),
+    json(t.timeItemValues),
+    t.notes ?? null,
+    json(remainder),
   ];
 }
 
 const COLUMNS = [
-  'tournament_id', 'provider_id', 'provider_abbr', 'tournament_name', 'search_text', 'start_date', 'end_date',
-  'tournament_status', 'published', 'event_count', 'offline', 'created_by_user_id', 'tournament_image_url',
-  'identity', 'online_resources', 'event_info', 'venues', 'registration_profile', 'tournament_contacts',
-  'tournament_address', 'publish_state', 'time_items', 'notes', 'remainder',
+  'tournament_id',
+  'provider_id',
+  'provider_abbr',
+  'tournament_name',
+  'search_text',
+  'start_date',
+  'end_date',
+  'tournament_status',
+  'published',
+  'event_count',
+  'offline',
+  'created_by_user_id',
+  'tournament_image_url',
+  'identity',
+  'online_resources',
+  'event_info',
+  'venues',
+  'registration_profile',
+  'tournament_contacts',
+  'tournament_address',
+  'publish_state',
+  'time_items',
+  'notes',
+  'remainder',
 ];
 
 async function upsert(values) {
   const placeholders = COLUMNS.map((_c, i) => `$${i + 1}`).join(', ');
-  const updates = COLUMNS.filter((c) => c !== 'tournament_id').map((c) => `${c} = EXCLUDED.${c}`).join(', ');
+  const updates = COLUMNS.filter((c) => c !== 'tournament_id')
+    .map((c) => `${c} = EXCLUDED.${c}`)
+    .join(', ');
   await pool.query(
     `INSERT INTO calendar_tournaments (${COLUMNS.join(', ')}) VALUES (${placeholders})
      ON CONFLICT (tournament_id) DO UPDATE SET ${updates}, row_updated_at = NOW()`,
@@ -195,7 +267,9 @@ async function upsert(values) {
 
 async function main() {
   const mode = FROM_BLOB ? 'from-blob' : 'recompute';
-  console.log(`Mode: ${mode}${APPLY ? ' --apply' : ' (dry run)'}${ONLY_PROVIDER ? ` provider=${ONLY_PROVIDER}` : ''}\n`);
+  console.log(
+    `Mode: ${mode}${APPLY ? ' --apply' : ' (dry run)'}${ONLY_PROVIDER ? ` provider=${ONLY_PROVIDER}` : ''}\n`,
+  );
 
   const providers = await loadProviders();
   const { claims, byTournament, duplicates, unresolvedProviders } = await collectFromBlobs(providers);
@@ -217,7 +291,7 @@ async function main() {
     }
     if (APPLY && !RESOLVE_DUPLICATES) {
       console.log('\n   REFUSING to apply. Re-run with --resolve-duplicates to keep the copy whose');
-      console.log('   provider matches the record\'s own parentOrganisation (it prints what it drops).');
+      console.log("   provider matches the record's own parentOrganisation (it prints what it drops).");
       await pool.end();
       process.exitCode = 1;
       return;
@@ -244,8 +318,7 @@ async function main() {
 
     let entry = claim.entry;
     if (!FROM_BLOB) {
-      const { rows } = await pool.query('SELECT data FROM tournaments WHERE tournament_id = $1', [tournamentId]);
-      const tournamentRecord = rows[0]?.data;
+      const { record: tournamentRecord } = await readStoredRecord(pool, readTournamentRows, tournamentId);
       if (tournamentRecord) {
         entry = buildEntry(tournamentRecord);
         recomputed += 1;
@@ -268,8 +341,10 @@ async function main() {
 
   console.log(`\n${APPLY ? 'Wrote' : 'Would write'} ${written} row(s).`);
   if (!FROM_BLOB) console.log(`  recomputed from record: ${recomputed}`);
-  if (missingRecords) console.log(`  ⚠  ${missingRecords} listed tournament(s) have NO stored record (entry carried as-is)`);
-  if (arbitrary.length) console.log(`  ⚠  ${arbitrary.length} duplicate(s) resolved ARBITRARILY — review: ${arbitrary.join(', ')}`);
+  if (missingRecords)
+    console.log(`  ⚠  ${missingRecords} listed tournament(s) have NO stored record (entry carried as-is)`);
+  if (arbitrary.length)
+    console.log(`  ⚠  ${arbitrary.length} duplicate(s) resolved ARBITRARILY — review: ${arbitrary.join(', ')}`);
   if (degraded.length) {
     console.log(`  ⚠  ${degraded.length} row(s) LOST a tournamentName the blob held — the stored record`);
     console.log(`     yields no name. Review before dropping calendars.tournaments: ${degraded.join(', ')}`);
