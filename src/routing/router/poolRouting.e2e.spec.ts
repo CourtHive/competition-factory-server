@@ -332,6 +332,12 @@ describe.skipIf(!e2eEnabled)('pool routing in front of three CFS processes (real
       activity = await source.readActivity(48);
     }
     expect(activity.get(live.tournamentId)?.ownerProcess).toBe(GRANTS ? probed.processId : undefined);
+
+    // The router reads the same row and knows the owner from its probe: the tournament is kept where it was claimed.
+    await poolRouter.refresh();
+    const { decisions } = (await health()).placement;
+    if (GRANTS) expect(decisions.kept).toBeGreaterThanOrEqual(1);
+    expect((await poolRouter.routeOf(live.tournamentId)).process.href).toBe(present.href);
   });
 
   it('(b) an override moves a tournament to another pool, and after the invalidation its next mutation lands there', async () => {

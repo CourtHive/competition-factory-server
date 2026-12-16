@@ -1,5 +1,5 @@
 import { subscribePlacementInvalidations, type PlacementSubscription } from '../pools/placementInvalidation';
-import { placeBoundedLoad, rendezvousProcess, type PlacementTournament } from '../placement';
+import { placeBoundedLoad, rendezvousProcess, type PlacementTournament, type PlacementDecision } from '../placement';
 import type { UpstreamChoice, UpstreamChoiceInput, UpstreamRefusal } from './upstream';
 import type { PlacementInvalidation } from '../pools/placementInvalidation';
 import type { PlacementSource } from '../pools/placementSource';
@@ -41,6 +41,14 @@ import {
  *   move a hand-off that refuses and resends the old owner's queued commands. The owner is shared state too, so routers
  *   still agree.
  * - Routes: memoised per tournament from the above, and dropped whenever any of it changes.
+ *
+ * PLACEMENT DECISIONS. Every rebuild records how each placed group's process was decided (`RouterPlacementDecision`)
+ * and counts a group as moved when it is not kept on its owner and its process differs from where it was routed
+ * before: its previous placement in the same pool, or, placed for the first time, its plain rendezvous process. A kept
+ * group is never a move (it goes where its owner is), a group that changed pool is a pool move, not counted here, and
+ * nothing placed by the router's first refresh is a move: before it, this router had routed nothing by activity. The
+ * health snapshot carries the last rebuild's decisions and the moves since start by cause, and a rebuild that moves
+ * any group logs one line per pool, so an unexpected hand-off can be traced to its cause.
  *
  * LINKED TOURNAMENTS are placed as one group under the group key (the smallest member id): the same pool, and the same
  * process, for every member. A request whose tournaments still land in different pools is refused with the retryable
@@ -99,6 +107,40 @@ export interface PoolRouterOptions {
   now?: () => number;
 }
 
+/**
+ * How the router decided a placed group's process: the placement's own decision, with `noOwner` split by why no
+ * owner was known. `noOwnerRecorded`: no member's row names an owner (never claimed, or claimed with grants off).
+ * `ownerUnknown`: a row names an owner whose id no probe of this router has reported (not started, or restarted).
+ */
+export type RouterPlacementDecision = Exclude<PlacementDecision, 'noOwner'> | 'noOwnerRecorded' | 'ownerUnknown';
+
+export const ROUTER_PLACEMENT_DECISIONS: readonly RouterPlacementDecision[] = [
+  'kept',
+  'displaced',
+  'ownerNotInPool',
+  'noOwnerRecorded',
+  'ownerUnknown',
+];
+
+/** The decisions that move a group off its owner, or place one whose owner is not known: the hand-off causes. */
+export type RouterMoveCause = Exclude<RouterPlacementDecision, 'kept'>;
+
+const MOVE_CAUSES = ROUTER_PLACEMENT_DECISIONS.filter((decision): decision is RouterMoveCause => decision !== 'kept');
+
+const noDecisions = () =>
+  Object.fromEntries(ROUTER_PLACEMENT_DECISIONS.map((decision) => [decision, 0])) as Record<
+    RouterPlacementDecision,
+    number
+  >;
+
+const noMoves = () => Object.fromEntries(MOVE_CAUSES.map((cause) => [cause, 0])) as Record<RouterMoveCause, number>;
+
+interface GroupOwner {
+  href?: string;
+  /** Why no owner is known; undefined when `href` is. */
+  missing?: 'noOwnerRecorded' | 'ownerUnknown';
+}
+
 const count = (counts: Record<string, number>, key: string) => (counts[key] = (counts[key] ?? 0) + 1);
 
 const firstValue = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
@@ -141,6 +183,11 @@ export class PoolRouter {
     factsReads: 0,
     factsFailures: 0,
     lastRefreshAt: null as string | null,
+    /** The last rebuild's decisions, summed over pools. */
+    decisions: noDecisions(),
+    /** Groups moved within a pool since start, by the decision that placed them. */
+    moves: noMoves(),
+    lastMoveAt: null as string | null,
   };
 
   constructor(private readonly options: PoolRouterOptions) {
@@ -302,6 +349,9 @@ export class PoolRouter {
         factsReads: this.counters.factsReads,
         factsFailures: this.counters.factsFailures,
         redis: this.redisState,
+        decisions: { ...this.counters.decisions },
+        moves: { ...this.counters.moves },
+        lastMoveAt: this.counters.lastMoveAt,
       },
     };
   }
@@ -392,9 +442,11 @@ export class PoolRouter {
   }
 
   private rebuild() {
+    const previous = this.placements;
     this.routes.clear();
     this.placements = new Map();
     const groups = new Map<string, Map<string, PlacementTournament>>();
+    const missing = new Map<string, GroupOwner['missing']>();
     for (const id of this.population()) {
       const entry = this.facts.get(id);
       const route = this.computeRoute(id, entry?.facts ?? { tournamentId: id });
@@ -402,34 +454,83 @@ export class PoolRouter {
       const inPool = groups.get(route.pool) ?? new Map<string, PlacementTournament>();
       groups.set(route.pool, inPool);
       if (inPool.has(route.groupKey)) continue;
+      const owner = this.ownerOf(route.members);
+      if (owner.missing) missing.set(route.groupKey, owner.missing);
       inPool.set(route.groupKey, {
         tournamentId: route.groupKey,
         load: route.members.reduce((sum, member) => sum + this.loadOf(member), 0),
-        current: this.ownerOf(route.members),
+        current: owner.href,
       });
     }
     const { epsilon, keepEpsilon } = this.options.settings;
     const placements = new Map<string, Map<string, string>>();
+    const decisions = noDecisions();
     for (const [pool, inPool] of groups) {
       const processes = this.liveOf(pool);
       if (!processes.length) continue;
-      placements.set(pool, placeBoundedLoad([...inPool.values()], processes, { epsilon, keepEpsilon }).byTournament);
+      const placed = placeBoundedLoad([...inPool.values()], processes, { epsilon, keepEpsilon });
+      placements.set(pool, placed.byTournament);
+      const moved = noMoves();
+      let movedCount = 0;
+      for (const [groupKey, href] of placed.byTournament) {
+        const own = placed.decisions.get(groupKey)!;
+        const decision: RouterPlacementDecision = own === 'noOwner' ? missing.get(groupKey)! : own;
+        decisions[decision] += 1;
+        // A kept group goes where its owner already is: no hand-off, whatever it was routed to before.
+        if (decision === 'kept') continue;
+        const before = this.routedBefore(previous, pool, groupKey, processes);
+        if (before === undefined || before === href) continue;
+        moved[decision] += 1;
+        movedCount += 1;
+      }
+      if (!movedCount) continue;
+      for (const cause of MOVE_CAUSES) this.counters.moves[cause] += moved[cause];
+      this.counters.lastMoveAt = new Date(this.now()).toISOString();
+      const by = MOVE_CAUSES.filter((cause) => moved[cause])
+        .map((cause) => `${cause} ${moved[cause]}`)
+        .join(', ');
+      this.options.logger.info(
+        `placement: ${pool}: moved ${movedCount} of ${placed.byTournament.size} placed tournament(s) within the pool (${by})`,
+      );
     }
+    this.counters.decisions = decisions;
     this.placements = placements;
     this.routes.clear();
   }
 
   /**
-   * The process a linked group is on now: the first member, in group order, whose recorded owner is a process this
-   * router has probed. Members are claimed together (one process serves the group), so they normally agree.
+   * The process a group was routed to before this rebuild, within `pool`: its previous placement there, or its plain
+   * rendezvous process when it was placed nowhere. Undefined when it was placed in another pool (a pool move), or
+   * when no refresh has completed yet (nothing was routed by activity before).
    */
-  private ownerOf(members: readonly string[]): string | undefined {
+  private routedBefore(
+    previous: Map<string, Map<string, string>>,
+    pool: string,
+    groupKey: string,
+    processes: readonly string[],
+  ): string | undefined {
+    const there = previous.get(pool)?.get(groupKey);
+    if (there) return there;
+    if (!this.counters.refreshes) return undefined;
+    for (const [other, placed] of previous) if (other !== pool && placed.has(groupKey)) return undefined;
+    return rendezvousProcess(groupKey, processes);
+  }
+
+  /**
+   * The process a linked group is on now: the first member, in group order, whose recorded owner is a process this
+   * router has probed. Members are claimed together (one process serves the group), so they normally agree. With none,
+   * why: no member's row names an owner, or a row names one this router has not probed.
+   */
+  private ownerOf(members: readonly string[]): GroupOwner {
+    let recorded = false;
     for (const member of members) {
       const owner = this.activity.get(member)?.ownerProcess;
-      const href = owner === undefined ? undefined : this.hrefByProcessId.get(owner);
-      if (href) return href;
+      if (owner === undefined) continue;
+      recorded = true;
+      const href = this.hrefByProcessId.get(owner);
+      if (href) return { href };
     }
-    return undefined;
+    return { missing: recorded ? 'ownerUnknown' : 'noOwnerRecorded' };
   }
 
   private loadOf(tournamentId: string): number {

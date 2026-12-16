@@ -215,4 +215,27 @@ describe('bounded-load placement with current owners', () => {
     for (const t of start) expect(reversed.get(t.tournamentId)).toBe(forward.get(t.tournamentId));
     expect(() => placeBoundedLoad([], ['p'], { epsilon: 0.5, keepEpsilon: 0.25 })).toThrow('INVALID_KEEP_EPSILON');
   });
+
+  it('reports how each tournament was decided', () => {
+    // Average 2 on two processes; keep cap 1.5 x 2 = 3. On a: A (2) is kept; B (2) would make 4, so it is displaced.
+    const placed = placeBoundedLoad(
+      [
+        { tournamentId: 'A', load: 2, current: 'a' },
+        { tournamentId: 'B', load: 2, current: 'a' },
+        { tournamentId: 'C', load: 0, current: 'elsewhere' },
+        { tournamentId: 'D', load: 0 },
+      ],
+      ['a', 'b'],
+      { epsilon: 0.25, keepEpsilon: 0.5 },
+    );
+    expect(Object.fromEntries(placed.decisions)).toEqual({
+      A: 'kept',
+      B: 'displaced',
+      C: 'ownerNotInPool',
+      D: 'noOwner',
+    });
+    expect(placed.byTournament.get('A')).toBe('a');
+    expect(placed.byTournament.get('B')).toBe('b');
+    expect(placed.decisions.size).toBe(placed.byTournament.size);
+  });
 });

@@ -3,6 +3,7 @@ import { PoolRouter, TOURNAMENTS_SPLIT_ACROSS_POOLS, FAILED_FACTS_RETRY_MS } fro
 import { placeBoundedLoad, rendezvousProcess } from '../placement';
 import type { PlacementSource } from '../pools/placementSource';
 import { emptyOverrides } from '../pools/resolvePool';
+import type { RouterLogger } from './proxyServer';
 import type { UpstreamChoice } from './upstream';
 import type { IncomingMessage } from 'node:http';
 import type { PoolSettings } from './settings';
@@ -56,6 +57,7 @@ function setup({
   routeTtlMs = 60_000,
   alive = (href: string) => !!href,
   processIdOf = (href: string): string | undefined => `pid:${href}`,
+  logger = silent as RouterLogger,
 } = {}) {
   const source = new FakeSource();
   const clock = { now: NOW };
@@ -72,7 +74,7 @@ function setup({
     settings,
     source,
     probe: async (url) => ({ alive: alive(url.href), processId: processIdOf(url.href) }),
-    logger: silent,
+    logger,
     now: () => clock.now,
   });
   return { router, source, clock };
@@ -359,8 +361,8 @@ describe('PoolRouter: the route cache', () => {
       throw new Error('no small tournament is displaced by load: the fixture no longer shows the case');
     }
 
-    function busyPool(processIdOf?: (href: string) => string | undefined) {
-      const harness = setup(processIdOf ? { processIdOf } : {});
+    function busyPool(processIdOf?: (href: string) => string | undefined, logger?: RouterLogger) {
+      const harness = setup({ ...(processIdOf ? { processIdOf } : {}), ...(logger ? { logger } : {}) });
       for (const id of HEAVY) {
         harness.source.add(live(id));
         harness.source.activity.set(id, { lastMutationAt: NOW - HOUR, recordBytes: 3 * MIB });
@@ -411,6 +413,109 @@ describe('PoolRouter: the route cache', () => {
       await router.start();
       await router.stop();
       expect(await route(router, id)).toBe(placed);
+    });
+
+    describe('placement decisions and moves', () => {
+      const logged = () => {
+        const lines: string[] = [];
+        const logger: RouterLogger = {
+          info: (line) => lines.push(line),
+          warn: () => undefined,
+          error: () => undefined,
+        };
+        return { lines, logger };
+      };
+      const placement = (router: PoolRouter) => router.snapshot().placement;
+
+      it('the first refresh moves nothing: before it, the router had routed nothing by activity', async () => {
+        const { lines, logger } = logged();
+        const { router } = busyPool(undefined, logger);
+        await router.start();
+        await router.stop();
+        expect(placement(router).decisions).toEqual({
+          kept: 0,
+          displaced: 0,
+          ownerNotInPool: 0,
+          noOwnerRecorded: 4,
+          ownerUnknown: 0,
+        });
+        expect(placement(router).moves).toEqual({
+          displaced: 0,
+          ownerNotInPool: 0,
+          noOwnerRecorded: 0,
+          ownerUnknown: 0,
+        });
+        expect(placement(router).lastMoveAt).toBeNull();
+        expect(lines.filter((line) => line.includes('moved'))).toEqual([]);
+      });
+
+      it('a tournament that becomes active with no owner recorded, placed off its route, is a noOwnerRecorded move', async () => {
+        const { id, first } = displacedByLoad();
+        const { lines, logger } = logged();
+        const { router, source } = busyPool(undefined, logger);
+        source.add(live(id));
+        await router.start();
+        await router.stop();
+        expect(await route(router, id)).toBe(first);
+
+        source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB });
+        await router.refresh();
+        expect(placement(router).moves.noOwnerRecorded).toBe(1);
+        expect(placement(router).lastMoveAt).toBe(new Date(NOW).toISOString());
+        expect(lines).toContain(
+          'placement: present: moved 1 of 5 placed tournament(s) within the pool (noOwnerRecorded 1)',
+        );
+
+        // Its claim recorded the process it was on: kept there. Going back to its owner is never counted as a move.
+        source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${first}` });
+        await router.refresh();
+        expect(await route(router, id)).toBe(first);
+        expect(placement(router).decisions.kept).toBe(1);
+        expect(placement(router).moves).not.toHaveProperty('kept');
+        expect(lines.filter((line) => line.includes('kept'))).toEqual([]);
+        // Every move logged is counted under its cause: none was counted for the kept tournament.
+        const loggedMoves = lines.reduce((sum, line) => sum + Number(/moved (\d+) of/.exec(line)?.[1] ?? 0), 0);
+        const counted = Object.values(placement(router).moves).reduce((sum, n) => sum + n, 0);
+        expect(loggedMoves).toBe(counted);
+      });
+
+      it('an owner whose id no probe reported is an ownerUnknown move', async () => {
+        const { id } = displacedByLoad();
+        const { router, source } = busyPool();
+        source.add(live(id));
+        await router.start();
+        await router.stop();
+        source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: 'pid:not-probed' });
+        await router.refresh();
+        expect(placement(router).decisions.ownerUnknown).toBe(1);
+        expect(placement(router).moves).toEqual({
+          displaced: 0,
+          ownerNotInPool: 0,
+          noOwnerRecorded: 0,
+          ownerUnknown: 1,
+        });
+      });
+
+      it('owners over the keep cap are displaced, and an owner in another pool is not in the pool', async () => {
+        const { router, source } = busyPool();
+        // Three 3 MiB records owned by one process: 9 MiB is over the keep cap, 1.5 x (12 / 3) = 6 MiB.
+        for (const id of ['H0', 'H1', 'H2'])
+          source.activity.set(id, {
+            lastMutationAt: NOW - HOUR,
+            recordBytes: 3 * MIB,
+            ownerProcess: `pid:${PRESENT[0]}`,
+          });
+        source.activity.set('H3', { lastMutationAt: NOW - HOUR, recordBytes: 3 * MIB, ownerProcess: `pid:${PAST[0]}` });
+        await router.start();
+        await router.stop();
+        expect(placement(router).decisions).toEqual({
+          kept: 2,
+          displaced: 1,
+          ownerNotInPool: 1,
+          noOwnerRecorded: 0,
+          ownerUnknown: 0,
+        });
+      });
     });
   });
 });
