@@ -1,3 +1,4 @@
+import { STORAGE_LAYOUTS, storedLayout, storedRecord, useStorageLayout } from 'src/tests/helpers/storageLayouts';
 import { drainSnapshotRequests } from 'src/modules/factory/projection/snapshotProducer';
 import { PostgresProjectionOutboxStorage } from './postgres-projection-outbox.storage';
 import { executionQueue } from 'src/modules/factory/functions/private/executionQueue';
@@ -17,8 +18,8 @@ import { Pool } from 'pg';
 // C2 (statuses/2026-10-16-durable-outbox-recovery-review.md): a durable command's projection deltas are enqueued on the
 // command's own connection, so they commit with the record and its receipt. Before, they were written after COMMIT,
 // and a crash in between lost them until reconciliation. One-connection pool: the enqueue must not take a second one.
-describe('durable command transactional outbox', () => {
-  const schema = `command_outbox_${randomUUID().replace(/-/g, '')}`;
+describe.each(STORAGE_LAYOUTS)('durable command transactional outbox (%s layout)', (layout) => {
+  const schema = `command_outbox_${layout}_${randomUUID().replace(/-/g, '')}`;
   const migrations = [
     '001-initial-schema.sql',
     '039-add-projection-outbox.sql',
@@ -54,12 +55,7 @@ describe('durable command transactional outbox', () => {
     (await admin.query(`SELECT tournament_id, source FROM ${schema}.projection_snapshot_requests`)).rows;
   const receiptCount = async () =>
     Number((await admin.query(`SELECT count(*) FROM ${schema}.command_receipts`)).rows[0].count);
-  const storedName = async () =>
-    (
-      await admin.query(
-        `SELECT data->>'tournamentName' AS name FROM ${schema}.tournaments WHERE tournament_id = 'to-1'`,
-      )
-    ).rows[0].name;
+  const storedName = async () => (await storedRecord(pool, 'to-1'))?.tournamentName;
 
   beforeAll(async () => {
     admin = new Pool(getPostgresConfig());
@@ -71,6 +67,7 @@ describe('durable command transactional outbox', () => {
       connectionTimeoutMillis: 2000,
     });
     for (const file of migrations) await pool.query(await readFile(join(__dirname, 'migrations', file), 'utf8'));
+    await useStorageLayout(pool, layout);
     await pool.query(
       `INSERT INTO providers (provider_id, organisation_abbreviation, organisation_name, data) VALUES ($1, $2, $3, '{}')`,
       ['p-1', 'P1', 'Provider One'],
@@ -91,7 +88,9 @@ describe('durable command transactional outbox', () => {
     receipts = new CommandReceipts(pool);
   });
   beforeEach(async () => {
-    await pool.query('TRUNCATE tournaments, command_receipts, projection_queue, projection_snapshot_requests');
+    await pool.query(
+      'TRUNCATE tournaments, tournament_shells, tournament_rosters, draw_definitions, tournament_storage_layout, command_receipts, projection_queue, projection_snapshot_requests',
+    );
     const saved: any = await facade.saveTournamentRecord({
       tournamentRecord: {
         tournamentId: 'to-1',
@@ -101,6 +100,7 @@ describe('durable command transactional outbox', () => {
       },
     });
     expect(saved.success).toBe(true);
+    expect(await storedLayout(pool, 'to-1')).toBe(layout);
   });
   afterAll(async () => {
     await pool?.end();
