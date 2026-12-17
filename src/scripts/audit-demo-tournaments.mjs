@@ -32,11 +32,15 @@
  *   2  runtime error
  */
 
+import { loadRecordReader, readStoredRecords } from '../../scripts/lib/storedRecord.mjs';
 import minimist from 'minimist';
 import pg from 'pg';
 import 'dotenv/config';
 
 const { Pool } = pg;
+
+// CFS's own record reader: either storage layout (a sharded tournament's tournaments.data is NULL). Run `pnpm build`.
+const readTournamentRows = loadRecordReader();
 
 const args = minimist(process.argv.slice(2), {
   boolean: ['confirmed-only', 'delete-confirmed', 'help'],
@@ -78,8 +82,7 @@ const ID_PATTERNS = [
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, // bare UUID (factory test pattern)
 ];
 
-function classify(row) {
-  const record = row.data ?? {};
+function classify(row, record) {
   if (record.isMock === true) return 'confirmed';
   const id = String(row.tournament_id ?? '');
   const name = String(row.tournament_name ?? record.tournamentName ?? '');
@@ -125,7 +128,6 @@ async function main() {
            t.provider_id,
            t.tournament_name,
            t.updated_at,
-           t.data,
            p.organisation_abbreviation AS provider_abbr
       FROM tournaments t
       LEFT JOIN providers p ON p.provider_id = t.provider_id
@@ -134,17 +136,26 @@ async function main() {
 
   const result = await pool.query(sql, params);
 
+  const records = new Map();
+  const ids = result.rows.map((row) => row.tournament_id);
+  for await (const { tournamentId, record } of readStoredRecords(pool, readTournamentRows, ids)) {
+    records.set(tournamentId, record);
+  }
+
+  // A row whose record cannot be read is classified by its id and name alone, and counted.
+  let unreadable = 0;
   const rows = result.rows.map((row) => {
-    const record = row.data ?? {};
+    const record = records.get(row.tournament_id) ?? null;
+    if (!record) unreadable += 1;
     return {
       tournament_id:   row.tournament_id,
       provider_id:     row.provider_id ?? '',
       provider_abbr:   row.provider_abbr ?? '',
-      name:            row.tournament_name ?? record.tournamentName ?? '',
-      classification:  classify(row),
+      name:            row.tournament_name ?? record?.tournamentName ?? '',
+      classification:  classify(row, record ?? {}),
       last_modified:   row.updated_at?.toISOString?.() ?? '',
-      event_count:     countEvents(record),
-      matchup_count:   countMatchUps(record),
+      event_count:     countEvents(record ?? {}),
+      matchup_count:   countMatchUps(record ?? {}),
     };
   });
 
@@ -179,7 +190,8 @@ async function main() {
   const counts = { confirmed: 0, suspected: 0, real: 0 };
   for (const r of rows) counts[r.classification]++;
   console.error(
-    `\nSummary: ${rows.length} total | confirmed: ${counts.confirmed} | suspected: ${counts.suspected} | real: ${counts.real}`,
+    `\nSummary: ${rows.length} total | confirmed: ${counts.confirmed} | suspected: ${counts.suspected} | real: ${counts.real}` +
+      ` | unreadable record: ${unreadable}`,
   );
 
   if (args['delete-confirmed']) {
@@ -190,6 +202,7 @@ async function main() {
       console.error(`\n--delete-confirmed: deleting ${ids.length} confirmed-demo tournaments…`);
       const del = await pool.query(`DELETE FROM tournaments WHERE tournament_id = ANY($1::text[])`, [ids]);
       console.error(`deleted ${del.rowCount} row(s) from tournaments`);
+      // A sharded tournament's shard rows go with it (the tournaments delete trigger, tournaments_shard_sync).
       // Note: this does NOT clean associated assignments, audit_log, or
       // calendars — those are handled by the Plan A provider archive/delete
       // path when the OWNING PROVIDER is archived. If you're using this

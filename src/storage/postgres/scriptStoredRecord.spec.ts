@@ -1,5 +1,5 @@
 import { STORAGE_LAYOUTS, storedLayout, useStorageLayout } from 'src/tests/helpers/storageLayouts';
-import { loadRecordReader, readStoredRecord } from '../../../scripts/lib/storedRecord.mjs';
+import { loadRecordReader, readStoredRecord, readStoredRecords } from '../../../scripts/lib/storedRecord.mjs';
 import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readTournamentRows } from './tournamentRows';
 import { getPostgresConfig } from './postgres.config';
@@ -64,6 +64,37 @@ describe.each(STORAGE_LAYOUTS)('scripts read a stored record (%s layout)', (layo
   it.runIf(layout === 'sharded')('reports a row whose record cannot be read as existing with no record', async () => {
     await pool.query(`INSERT INTO tournaments (tournament_id, data) VALUES ('t-broken', NULL)`);
     expect(await readStoredRecord(pool, readTournamentRows, 't-broken')).toEqual({ exists: true, record: null });
+  });
+
+  // The audit scripts (audit-demo-tournaments, audit-tournament-records, survey-matchup-format-variance) read every
+  // record in batches.
+  it('reads many records in batches, in the order given, skipping ids with no row', async () => {
+    for (const tournamentId of ['t-a', 't-b', 't-c']) {
+      const tournamentRecord = {
+        tournamentId,
+        tournamentName: `Batch ${tournamentId}`,
+        events: [{ eventId: `e-${tournamentId}`, drawDefinitions: [{ drawId: `d-${tournamentId}` }] }],
+      };
+      expect(((await storage.saveTournamentRecord({ tournamentRecord })) as any).success).toBe(true);
+    }
+
+    const read: any[] = [];
+    const ids = ['t-c', 'absent', 't-a', 't-b'];
+    for await (const stored of readStoredRecords(pool, readTournamentRows, ids, { batchSize: 2 })) read.push(stored);
+
+    expect(read.map((stored) => stored.tournamentId)).toEqual(['t-c', 't-a', 't-b']);
+    expect(read.map((stored) => stored.record.events[0].drawDefinitions[0].drawId)).toEqual([
+      'd-t-c',
+      'd-t-a',
+      'd-t-b',
+    ]);
+  });
+
+  it.runIf(layout === 'sharded')('yields a row whose record cannot be read with a null record', async () => {
+    await pool.query(`INSERT INTO tournaments (tournament_id, data) VALUES ('t-broken-batch', NULL)`);
+    const read: any[] = [];
+    for await (const stored of readStoredRecords(pool, readTournamentRows, ['t-broken-batch'])) read.push(stored);
+    expect(read).toEqual([{ tournamentId: 't-broken-batch', record: null }]);
   });
 });
 
