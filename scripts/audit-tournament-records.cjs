@@ -346,6 +346,28 @@ async function selfTest() {
   console.log('drawsIncomplete=', model.totals.drawsIncomplete, '(expect >=1)');
 }
 
+// Every stored record as { tournamentId, providerId, data }, in either storage layout: a sharded tournament's
+// tournaments.data is NULL, so records are read through CFS's own reader (scripts/lib/storedRecord.mjs; run
+// `pnpm build` first). A row whose record cannot be read is left out and counted.
+async function readRecordRows(pool, limitClause) {
+  const { loadRecordReader, readStoredRecords } = await import('./lib/storedRecord.mjs');
+  const readTournamentRows = loadRecordReader();
+  const { rows: listed } = await pool.query(
+    `SELECT tournament_id AS "tournamentId", provider_id AS "providerId"
+       FROM tournaments ORDER BY provider_id, tournament_id${limitClause}`,
+  );
+  const providerIds = new Map(listed.map((row) => [row.tournamentId, row.providerId]));
+  const rows = [];
+  let unreadable = 0;
+  const ids = listed.map((row) => row.tournamentId);
+  for await (const { tournamentId, record } of readStoredRecords(pool, readTournamentRows, ids)) {
+    if (record) rows.push({ tournamentId, providerId: providerIds.get(tournamentId), data: record });
+    else unreadable += 1;
+  }
+  if (unreadable) process.stderr.write(`Skipped ${unreadable} tournament row(s) whose record cannot be read.\n`);
+  return rows;
+}
+
 // -------- live DB pass --------
 async function liveRun(opts) {
   const { Pool } = require('pg');
@@ -360,10 +382,7 @@ async function liveRun(opts) {
   const limitClause = opts.limit ? ` LIMIT ${Number(opts.limit)}` : '';
   const t0 = Date.now();
   process.stderr.write(`Querying tournaments${limitClause}...\n`);
-  const { rows } = await pool.query(
-    `SELECT tournament_id AS "tournamentId", provider_id AS "providerId", data
-       FROM tournaments ORDER BY provider_id, tournament_id${limitClause}`,
-  );
+  const rows = await readRecordRows(pool, limitClause);
   process.stderr.write(`Fetched ${rows.length} tournamentRecords in ${Date.now() - t0}ms. Analyzing...\n`);
   const model = analyzeRecords(rows);
   const md = renderReport(model, {

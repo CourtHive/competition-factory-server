@@ -28,3 +28,21 @@ export async function readStoredRecord(pool, readTournamentRows, tournamentId) {
   const record = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
   return { exists: true, record: record ?? null };
 }
+
+/**
+ * Many stored records, read in batches: yields `{ tournamentId, record }` for each id that has a tournaments row, in
+ * the order given, with `record` null when the row's record cannot be read. Ids with no row are skipped.
+ */
+export async function* readStoredRecords(pool, readTournamentRows, tournamentIds, { batchSize = 50 } = {}) {
+  for (let start = 0; start < tournamentIds.length; start += batchSize) {
+    const batch = tournamentIds.slice(start, start + batchSize);
+    const rows = await readTournamentRows(pool, batch);
+    const byId = new Map(rows.map((row) => [row.tournament_id, row]));
+    for (const tournamentId of batch) {
+      const row = byId.get(tournamentId);
+      if (!row) continue;
+      const record = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+      yield { tournamentId, record: record ?? null };
+    }
+  }
+}
