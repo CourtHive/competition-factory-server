@@ -344,6 +344,97 @@ describe('PoolRouter: the route cache', () => {
     expect(router.snapshot().pools.present.live).toHaveLength(2);
   });
 
+  describe('first route: placed once against the current loads', () => {
+    const MIB = 1024 * 1024;
+    // Thirty ids, eighteen of which rank PRESENT[0] first: plain rendezvous would put eighteen there.
+    const ids = (() => {
+      const onFirst: string[] = [];
+      const others: string[] = [];
+      for (let i = 0; onFirst.length < 18 || others.length < 12; i++) {
+        const id = `new-${i}`;
+        const list = rendezvousProcess(id, PRESENT) === PRESENT[0] ? onFirst : others;
+        if (list.length < (list === onFirst ? 18 : 12)) list.push(id);
+      }
+      return [...onFirst, ...others].sort();
+    })();
+    const spread = (hrefs: string[]) => {
+      const counts = new Map<string, number>();
+      for (const href of hrefs) counts.set(href, (counts.get(href) ?? 0) + 1);
+      return counts;
+    };
+
+    it('tournaments routed together for the first time spread evenly, where plain rendezvous bunches them', async () => {
+      const { router, source } = setup();
+      for (const id of ids) source.add(live(id));
+      await router.start();
+      await router.stop();
+      const hrefs: string[] = [];
+      for (const id of ids) hrefs.push((await route(router, id)) as string);
+      const counts = spread(hrefs);
+      expect(counts.size).toBe(3);
+      // Each within (1 + epsilon) of its share, counted as it is placed: at most 1.25 x 30 / 3.
+      for (const n of counts.values()) expect(n).toBeLessThanOrEqual(12.5);
+      // The fixture shows the case: plain rendezvous puts more than that on some process.
+      const blind = spread(ids.map((id) => rendezvousProcess(id, PRESENT)));
+      expect(Math.max(...blind.values())).toBeGreaterThan(12.5);
+      expect(router.snapshot().placement.firstRoutes).toBe(30);
+    });
+
+    it('once active and claimed where they were first routed, none is displaced and nothing moves', async () => {
+      const { router, source } = setup();
+      for (const id of ids) source.add(live(id));
+      await router.start();
+      await router.stop();
+      const first = new Map<string, string>();
+      for (const id of ids) first.set(id, (await route(router, id)) as string);
+
+      for (const id of ids)
+        source.activity.set(id, { lastMutationAt: NOW, recordBytes: MIB, ownerProcess: `pid:${first.get(id)}` });
+      await router.refresh();
+      const { decisions, moves } = router.snapshot().placement;
+      expect(decisions.kept).toBe(30);
+      expect(decisions.displaced).toBe(0);
+      expect(Object.values(moves).every((n) => n === 0)).toBe(true);
+      for (const id of ids) expect(await route(router, id)).toBe(first.get(id));
+      expect(router.snapshot().pools.present.firstRouteGroups).toBe(0);
+    });
+
+    it('counts the placed population: a new tournament avoids a process that already holds its share', async () => {
+      const { router, source } = setup();
+      // One process holds the only active record, a large one (kept there: the first kept on a process stays).
+      source.add(live('busy'));
+      source.activity.set('busy', {
+        lastMutationAt: NOW - 1000,
+        recordBytes: 6 * MIB,
+        ownerProcess: `pid:${PRESENT[0]}`,
+      });
+      for (const id of ids) source.add(live(id));
+      await router.start();
+      await router.stop();
+      expect(router.snapshot().placement.decisions.kept).toBe(1);
+      const hrefs: string[] = [];
+      for (const id of ids.slice(0, 9)) hrefs.push((await route(router, id)) as string);
+      // At most 15 MiB over three processes: PRESENT[0], holding 6, never fits another under 1.25 x the average.
+      expect(hrefs).not.toContain(PRESENT[0]);
+      expect(spread(hrefs).size).toBe(2);
+    });
+
+    it('is stable: the same process on every request and across refreshes until it is active', async () => {
+      const { router, source } = setup();
+      for (const id of ids) source.add(live(id));
+      await router.start();
+      await router.stop();
+      const first = new Map<string, string>();
+      for (const id of ids) first.set(id, (await route(router, id)) as string);
+      source.add(live('busy'));
+      source.activity.set('busy', { lastMutationAt: NOW, recordBytes: 40 * MIB });
+      await router.refresh();
+      await router.probe();
+      for (const id of ids) expect(await route(router, id)).toBe(first.get(id));
+      expect(router.snapshot().placement.firstRoutes).toBe(30);
+    });
+  });
+
   describe('kept on its owner', () => {
     const MIB = 1024 * 1024;
     // Four 3 MiB records on three processes: one process must hold two (6 MiB), over the cap (1.25 x 4 = 5 MiB).
@@ -370,23 +461,39 @@ describe('PoolRouter: the route cache', () => {
       return harness;
     }
 
-    it('a tournament claimed where it was first routed stays there once active', async () => {
+    it('a new tournament is placed against the current loads on its first route, and stays there once active', async () => {
       const { id, first, placed } = displacedByLoad();
       const { router, source } = busyPool();
       source.add(live(id));
       await router.start();
       await router.stop();
-      // Not active yet: plain rendezvous, where its first write claims it.
-      expect(await route(router, id)).toBe(first);
+      // Not active yet: placed by load, off its plain rendezvous first choice, which holds two heavy records.
+      expect(await route(router, id)).toBe(placed);
+      expect(placed).not.toBe(first);
+      expect(router.snapshot().placement.firstRoutes).toBe(1);
+      expect(router.snapshot().pools.present.firstRouteGroups).toBe(1);
 
-      // Active, owner unknown: bounded load alone moves it (the hand-off the owner record prevents).
+      // Active, owner not recorded yet: bounded load places it where it already is. No move.
       source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB });
       await router.refresh();
       expect(await route(router, id)).toBe(placed);
+      expect(Object.values(router.snapshot().placement.moves).every((n) => n === 0)).toBe(true);
+      expect(router.snapshot().pools.present.firstRouteGroups).toBe(0);
 
-      // Active, and its claim recorded the process it is on: it stays.
-      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${first}` });
+      // Active, and its claim recorded the process it is on: kept there.
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${placed}` });
       await router.refresh();
+      expect(await route(router, id)).toBe(placed);
+      expect(router.snapshot().placement.decisions.kept).toBe(1);
+    });
+
+    it('a tournament claimed where it was first routed stays there once active, even off its load placement', async () => {
+      const { id, first } = displacedByLoad();
+      const { router, source } = busyPool();
+      source.add(live(id));
+      source.activity.set(id, { lastMutationAt: NOW, recordBytes: 0.05 * MIB, ownerProcess: `pid:${first}` });
+      await router.start();
+      await router.stop();
       expect(await route(router, id)).toBe(first);
     });
 
@@ -454,6 +561,8 @@ describe('PoolRouter: the route cache', () => {
         const { lines, logger } = logged();
         const { router, source } = busyPool(undefined, logger);
         source.add(live(id));
+        // Routed before the first refresh, when no load is known: its first route is its rendezvous first choice.
+        expect(await route(router, id)).toBe(first);
         await router.start();
         await router.stop();
         expect(await route(router, id)).toBe(first);

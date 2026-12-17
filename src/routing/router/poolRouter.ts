@@ -1,5 +1,11 @@
 import { subscribePlacementInvalidations, type PlacementSubscription } from '../pools/placementInvalidation';
-import { placeBoundedLoad, rendezvousProcess, type PlacementTournament, type PlacementDecision } from '../placement';
+import {
+  type PlacementTournament,
+  type PlacementDecision,
+  rendezvousRanking,
+  rendezvousProcess,
+  placeBoundedLoad,
+} from '../placement';
 import type { UpstreamChoice, UpstreamChoiceInput, UpstreamRefusal } from './upstream';
 import type { PlacementInvalidation } from '../pools/placementInvalidation';
 import type { PlacementSource } from '../pools/placementSource';
@@ -32,8 +38,17 @@ import {
  * - The placement within each pool: bounded-load rendezvous (`placement.ts`) over the pool's live processes, recomputed
  *   on every refresh, invalidation and change in the live set (or in a process's id), never per request. Its
  *   population is the tournaments in shared state (the activity and the override rows), the same on every router
- *   instance, so two routers place a busy tournament on the same process. Every other tournament (cold, read-only
- *   traffic) takes the first process of its plain rendezvous ranking, which is deterministic too.
+ *   instance, so two routers place a busy tournament on the same process.
+ * - FIRST ROUTE: a tournament outside that population (new, or cold read-only traffic) is placed once, the first time
+ *   a request names it, against the pool's current loads: the first process of its rendezvous ranking that stays
+ *   within `(1 + epsilon)` times the average once it is added, counting the population's placed loads and the other
+ *   tournaments placed this way. It stays there until it joins the population, where its claim has recorded that
+ *   process as its owner and it is kept. Plain rendezvous here was blind to load: the tournaments that became active
+ *   together bunched on some processes, were claimed there, and the keep cap then moved the excess at the next
+ *   refresh, each move a hand-off. These first-route placements are this router's own state, not shared, so two
+ *   routers can place one new tournament differently; the claim's owner record reconciles them at the next refresh,
+ *   and the ownership fence keeps the moment between safe. A first-route placement on a process that leaves the pool
+ *   is dropped, and the tournament is placed again on its next request.
  * - STICKY: an active tournament stays on the process that owns it now (the activity's `ownerProcess`, written by the
  *   claim; each process reports its id on the health probe) until that process holds more than `(1 + keepEpsilon)`
  *   times the pool's average. Without this, a tournament first routed by plain rendezvous and claimed there was moved
@@ -164,6 +179,10 @@ export class PoolRouter {
   private activity = new Map<string, TournamentActivity>();
   /** pool -> group key -> process href. */
   private placements = new Map<string, Map<string, string>>();
+  /** pool -> process href -> load the last rebuild placed there. */
+  private placedLoads = new Map<string, Map<string, number>>();
+  /** pool -> group key -> its first-route placement, for groups outside the population (see FIRST ROUTE). */
+  private firstRoutes = new Map<string, Map<string, { href: string; load: number }>>();
   private routes = new Map<string, PoolRoute>();
   private readonly now: () => number;
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -188,6 +207,8 @@ export class PoolRouter {
     /** Groups moved within a pool since start, by the decision that placed them. */
     moves: noMoves(),
     lastMoveAt: null as string | null,
+    /** Groups placed against the current loads on their first route, since start. */
+    firstRoutes: 0,
   };
 
   constructor(private readonly options: PoolRouterOptions) {
@@ -327,6 +348,7 @@ export class PoolRouter {
             processes: urls.map((url) => url.href),
             live: urls.filter((url) => this.live.get(url.href)).map((url) => url.href),
             placedGroups: this.placements.get(name)?.size ?? 0,
+            firstRouteGroups: this.firstRoutes.get(name)?.size ?? 0,
           },
         ]),
       ),
@@ -352,6 +374,7 @@ export class PoolRouter {
         decisions: { ...this.counters.decisions },
         moves: { ...this.counters.moves },
         lastMoveAt: this.counters.lastMoveAt,
+        firstRoutes: this.counters.firstRoutes,
       },
     };
   }
@@ -415,7 +438,11 @@ export class PoolRouter {
     return route;
   }
 
-  private computeRoute(tournamentId: string, own: TournamentFacts): PoolRoute | undefined {
+  /**
+   * The pool, group and process of a tournament. `placeFirstRoute` false (a rebuild, which needs only the pool and
+   * group) leaves an unplaced group unplaced rather than place it against loads that are being recomputed.
+   */
+  private computeRoute(tournamentId: string, own: TournamentFacts, placeFirstRoute = true): PoolRoute | undefined {
     // A peer that is stored, or whose read failed (it may be), is a member; one known not to exist is not.
     const members = placementGroup(own, (id) => {
       const entry = this.facts.get(id);
@@ -430,10 +457,43 @@ export class PoolRouter {
     });
     const pool = this.liveOf(resolution.pool).length ? resolution.pool : PRESENT_POOL;
     const groupKey = members[0];
-    const href = this.placements.get(pool)?.get(groupKey) ?? rendezvousProcess(groupKey, this.liveOf(pool));
+    const href =
+      this.placements.get(pool)?.get(groupKey) ??
+      (placeFirstRoute ? this.firstRoute(pool, groupKey, members) : rendezvousProcess(groupKey, this.liveOf(pool)));
     const process = this.upstreamByHref.get(href);
     if (!process) return undefined;
     return { pool, resolvedPool: resolution.pool, rule: resolution.rule, groupKey, members, process };
+  }
+
+  /**
+   * FIRST ROUTE: the process of a group outside the population, placed once against the pool's current loads (the
+   * last rebuild's, plus the other first-route placements) and then kept. Its load counts as it would in the
+   * population; a tournament not yet recorded counts as one record of unknown size.
+   */
+  private firstRoute(pool: string, groupKey: string, members: readonly string[]): string {
+    const processes = this.liveOf(pool);
+    const inPool = this.firstRoutes.get(pool) ?? new Map<string, { href: string; load: number }>();
+    const known = inPool.get(groupKey);
+    if (known && processes.includes(known.href)) return known.href;
+    if (!processes.length) return rendezvousProcess(groupKey, processes);
+
+    const loads = new Map(processes.map((href) => [href, this.placedLoads.get(pool)?.get(href) ?? 0]));
+    for (const [key, placed] of inPool)
+      if (key !== groupKey && loads.has(placed.href)) loads.set(placed.href, loads.get(placed.href)! + placed.load);
+    const load = members.reduce((sum, member) => sum + this.loadOf(member), 0);
+    const total = [...loads.values()].reduce((sum, held) => sum + held, 0) + load;
+    const capacity = (1 + this.options.settings.epsilon) * (total / processes.length);
+    const ranking = rendezvousRanking(groupKey, processes);
+    const href =
+      ranking.find((p) => loads.get(p)! + load <= capacity) ??
+      ranking.reduce((best, p) => (loads.get(p)! < loads.get(best)! ? p : best), ranking[0]);
+
+    // A group placed in one pool is placed in no other: its pool changed.
+    for (const [other, placed] of this.firstRoutes) if (other !== pool) placed.delete(groupKey);
+    inPool.set(groupKey, { href, load });
+    this.firstRoutes.set(pool, inPool);
+    this.counters.firstRoutes += 1;
+    return href;
   }
 
   /** The tournaments placed by bounded load: those in shared state, so every router instance places them alike. */
@@ -449,7 +509,7 @@ export class PoolRouter {
     const missing = new Map<string, GroupOwner['missing']>();
     for (const id of this.population()) {
       const entry = this.facts.get(id);
-      const route = this.computeRoute(id, entry?.facts ?? { tournamentId: id });
+      const route = this.computeRoute(id, entry?.facts ?? { tournamentId: id }, false);
       if (!route?.groupKey) continue;
       const inPool = groups.get(route.pool) ?? new Map<string, PlacementTournament>();
       groups.set(route.pool, inPool);
@@ -464,12 +524,14 @@ export class PoolRouter {
     }
     const { epsilon, keepEpsilon } = this.options.settings;
     const placements = new Map<string, Map<string, string>>();
+    const placedLoads = new Map<string, Map<string, number>>();
     const decisions = noDecisions();
     for (const [pool, inPool] of groups) {
       const processes = this.liveOf(pool);
       if (!processes.length) continue;
       const placed = placeBoundedLoad([...inPool.values()], processes, { epsilon, keepEpsilon });
       placements.set(pool, placed.byTournament);
+      placedLoads.set(pool, placed.loads);
       const moved = noMoves();
       let movedCount = 0;
       for (const [groupKey, href] of placed.byTournament) {
@@ -495,13 +557,28 @@ export class PoolRouter {
     }
     this.counters.decisions = decisions;
     this.placements = placements;
+    this.placedLoads = placedLoads;
+    this.pruneFirstRoutes();
     this.routes.clear();
   }
 
   /**
-   * The process a group was routed to before this rebuild, within `pool`: its previous placement there, or its plain
-   * rendezvous process when it was placed nowhere. Undefined when it was placed in another pool (a pool move), or
-   * when no refresh has completed yet (nothing was routed by activity before).
+   * Drops the first-route placements of groups now in the population (placed by the rebuild) and of those on a
+   * process no longer live in their pool (placed again on their next request).
+   */
+  private pruneFirstRoutes() {
+    for (const [pool, inPool] of this.firstRoutes) {
+      const live = new Set(this.liveOf(pool));
+      for (const [groupKey, { href }] of inPool)
+        if (!live.has(href) || this.placements.get(pool)?.has(groupKey)) inPool.delete(groupKey);
+      if (!inPool.size) this.firstRoutes.delete(pool);
+    }
+  }
+
+  /**
+   * The process a group was routed to before this rebuild, within `pool`: its previous placement there, else its
+   * first-route placement, else its plain rendezvous process. Undefined when it was placed in another pool (a pool
+   * move), or when no refresh has completed yet (nothing was routed by activity before).
    */
   private routedBefore(
     previous: Map<string, Map<string, string>>,
@@ -509,7 +586,7 @@ export class PoolRouter {
     groupKey: string,
     processes: readonly string[],
   ): string | undefined {
-    const there = previous.get(pool)?.get(groupKey);
+    const there = previous.get(pool)?.get(groupKey) ?? this.firstRoutes.get(pool)?.get(groupKey)?.href;
     if (there) return there;
     if (!this.counters.refreshes) return undefined;
     for (const [other, placed] of previous) if (other !== pool && placed.has(groupKey)) return undefined;
@@ -601,6 +678,11 @@ export class PoolRouter {
   private evictFacts(keep: Set<string>) {
     const cutoff = this.now() - EVICT_AFTER_TTLS * this.options.settings.routeTtlMs;
     for (const [id, entry] of this.facts) if (!keep.has(id) && entry.usedAt < cutoff) this.facts.delete(id);
+    // A first-route placement lives as long as its group's facts: one not routed for a while is placed afresh.
+    for (const [pool, inPool] of this.firstRoutes) {
+      for (const groupKey of inPool.keys()) if (!this.facts.has(groupKey)) inPool.delete(groupKey);
+      if (!inPool.size) this.firstRoutes.delete(pool);
+    }
   }
 }
 
