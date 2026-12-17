@@ -50,8 +50,9 @@ import {
  *   and the ownership fence keeps the moment between safe. A first-route placement on a process that leaves the pool
  *   is dropped, and the tournament is placed again on its next request.
  * - STICKY: an active tournament stays on the process that owns it now (the activity's `ownerProcess`, written by the
- *   claim; each process reports its id on the health probe) until that process holds more than `(1 + keepEpsilon)`
- *   times the pool's average. Without this, a tournament first routed by plain rendezvous and claimed there was moved
+ *   claim; each process reports its id on the health probe) until that process holds more than the keep cap:
+ *   `(1 + keepEpsilon)` times the pool's average, and never less than the average plus one tournament (`placement.ts`),
+ *   so in a pool with fewer active tournaments than processes a process may keep two. Without this, a tournament first routed by plain rendezvous and claimed there was moved
  *   as soon as its activity put it in the population, and one tournament joining or growing could move others: each
  *   move a hand-off that refuses and resends the old owner's queued commands. The owner is shared state too, so routers
  *   still agree.

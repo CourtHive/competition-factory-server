@@ -17,6 +17,12 @@ import { createHash } from 'node:crypto';
  * a fenced old owner, its queued commands resent). So a tournament that is already on a live process of the pool (its
  * `current` owner) stays there unless that process would hold more than `(1 + keepEpsilon)` times the average; only the
  * rest are placed by bounded load, around the ones kept.
+ *
+ * The keep cap never falls below the average plus one tournament: `max(average, largest) + largest`, where `largest`
+ * is the heaviest tournament's load. In a pool with fewer tournaments than processes the average is less than one
+ * tournament, so `(1 + keepEpsilon)` times it can be less than two: every process holding two would be over it, and
+ * one of the two would be moved although the pool has nowhere much better to put it. The floor lets a process keep
+ * one tournament more than its share. In a large pool it binds only when one tournament is large next to the average.
  */
 
 export interface PlacementTournament {
@@ -43,6 +49,8 @@ export interface Placement {
   loads: Map<string, number>;
   /** The cap each process was held to: (1 + epsilon) times the average load per process. */
   capacity: number;
+  /** The cap a process may hold and keep its owned tournaments: see `placeBoundedLoad`. */
+  keepCapacity: number;
 }
 
 /** The rendezvous weight of a (tournament, process) pair: the first 8 bytes of a SHA-256, as an unsigned integer. */
@@ -69,8 +77,9 @@ export function rendezvousProcess(tournamentId: string, processes: readonly stri
  * owners, so every router instance computes the same placement from the same shared state.
  *
  * 1. Kept: heaviest first (ties on id), a tournament whose `current` owner is one of the processes stays there while
- *    that process holds at most `(1 + keepEpsilon)` times the average load, or when it is the first kept there (a giant
- *    stays put rather than move for being large). Heaviest first, because moving a large record costs the most.
+ *    that process holds at most the keep cap, `max((1 + keepEpsilon) x average, max(average, largest) + largest)`, or
+ *    when it is the first kept there (a giant stays put rather than move for being large). Heaviest first, because
+ *    moving a large record costs the most.
  * 2. Placed: every other tournament, heaviest first, on the first process of its own ranking that stays within
  *    `(1 + epsilon)` times the average. One heavier than that cap (one giant among small ones) goes to the
  *    least-loaded process of its ranking, so it is never refused a home.
@@ -91,7 +100,8 @@ export function placeBoundedLoad(
   const total = weighted.reduce((sum, t) => sum + t.load, 0);
   const average = total / processes.length;
   const capacity = (1 + epsilon) * average;
-  const keepCapacity = (1 + keepEpsilon) * average;
+  const largest = weighted.reduce((max, t) => Math.max(max, t.load), 0);
+  const keepCapacity = Math.max((1 + keepEpsilon) * average, Math.max(average, largest) + largest);
   const loads = new Map(processes.map((p) => [p, 0]));
   const byTournament = new Map<string, string>();
   const decisions = new Map<string, PlacementDecision>();
@@ -131,7 +141,7 @@ export function placeBoundedLoad(
     byTournament.set(tournamentId, chosen);
     loads.set(chosen, (loads.get(chosen) ?? 0) + load);
   }
-  return { byTournament, decisions, loads, capacity };
+  return { byTournament, decisions, loads, capacity, keepCapacity };
 }
 
 function loadOf(tournament: PlacementTournament): number {
