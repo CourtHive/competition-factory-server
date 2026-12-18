@@ -25,12 +25,13 @@ describe('ProviderArchiveService — what a decommission preserves', () => {
 
   const PROVIDER = { providerId: 'p-uuid-1', providerAbbr: 'TESTORG', providerName: 'Test Org' };
 
-  function buildService(amsOverrides?: any) {
+  function buildService(amsOverrides?: any, tournamentRows: any[] = []) {
     queries = [];
     const pool: any = {
       query: vi.fn(async (sql: string, params: any[] = []) => {
         queries.push({ sql, params });
         // `tournaments` drives a per-record file loop; everything else is row arrays.
+        if (sql.includes('FROM tournaments WHERE provider_id')) return { rows: structuredClone(tournamentRows) };
         if (sql.includes('FROM tournaments')) return { rows: [] };
         if (sql.includes('FROM audit_log')) return { rows: [] };
         return { rows: [] };
@@ -44,6 +45,27 @@ describe('ProviderArchiveService — what a decommission preserves', () => {
     };
     return new ProviderArchiveService(pool, amsPolicies);
   }
+
+  it('archives a row with no readable record as its identity, marked, never as data null', async () => {
+    // data NULL and no shell rows: placeShardedRecords leaves data null
+    const broken = {
+      tournament_id: 't-broken',
+      provider_id: PROVIDER.providerId,
+      start_date: '2020-01-01',
+      end_date: '2020-01-02',
+      data: null,
+    };
+    const result = await buildService(undefined, [broken]).writeArchive(PROVIDER);
+    const written = JSON.parse(
+      await fs.readFile(path.join(result.archivePath, 'tournaments', 't-broken.json'), 'utf8'),
+    );
+    expect(written.data).toMatchObject({
+      tournamentId: 't-broken',
+      parentOrganisation: { organisationId: PROVIDER.providerId },
+      endDate: '2020-01-02',
+    });
+    expect(written.data.extensions.map((x: any) => x.name)).toEqual(['unreadableRecord']);
+  });
 
   beforeEach(async () => {
     archivesPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cfs-archive-spec-'));

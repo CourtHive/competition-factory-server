@@ -16,21 +16,49 @@ import { join } from 'path';
  */
 export const SHARD_EVERY_TOURNAMENT_ENV = 'CFS_TEST_SHARD_EVERY_TOURNAMENT';
 
+/**
+ * CFS_TEST_SHARD_NEW_TOURNAMENTS=true: a TEST ENVIRONMENT setting that applies production's own steps for sharding by
+ * default, enable-record-sharding.sql then shard-new-tournaments.sql, and nothing else: every tournament created
+ * afterwards is sharded, and nothing existing is converted. It is how a suite runs against a database set up exactly as
+ * an operator sets up production. Refused when NODE_ENV=production, where an operator runs the scripts.
+ */
+export const SHARD_NEW_TOURNAMENTS_ENV = 'CFS_TEST_SHARD_NEW_TOURNAMENTS';
+
 // The scripts sit at the same place relative to this file in the source tree and in the build (nest-cli copies them).
 const SCRIPTS_DIR = join(__dirname, '..', '..', 'scripts', 'sharding');
 
-export function shardEveryTournamentRequested(env: Record<string, string | undefined> = process.env): boolean {
-  if (env[SHARD_EVERY_TOURNAMENT_ENV] !== 'true') return false;
+function testSettingRequested(name: string, env: Record<string, string | undefined>): boolean {
+  if (env[name] !== 'true') return false;
   if (env.NODE_ENV === 'production') {
-    throw new Error(
-      `${SHARD_EVERY_TOURNAMENT_ENV}=true is a test environment setting and is refused when NODE_ENV=production`,
-    );
+    throw new Error(`${name}=true is a test environment setting and is refused when NODE_ENV=production`);
   }
   return true;
 }
 
+export function shardEveryTournamentRequested(env: Record<string, string | undefined> = process.env): boolean {
+  return testSettingRequested(SHARD_EVERY_TOURNAMENT_ENV, env);
+}
+
+export function shardNewTournamentsRequested(env: Record<string, string | undefined> = process.env): boolean {
+  return testSettingRequested(SHARD_NEW_TOURNAMENTS_ENV, env);
+}
+
+/** The production steps, in order: record sharding enabled, then every new tournament sharded as it is created. */
+export async function shardNewTournaments(pool: Pool, logger?: Pick<Logger, 'log'>): Promise<void> {
+  for (const script of ['enable-record-sharding.sql', 'shard-new-tournaments.sql']) {
+    await pool.query(await readFile(join(SCRIPTS_DIR, script), 'utf8'));
+  }
+  logger?.log(`${SHARD_NEW_TOURNAMENTS_ENV}: every tournament created from now on is sharded`);
+}
+
+/** Apply the test sharding setting, if one is set. With both, every tournament (which includes the new ones). */
+export async function applyTestSharding(pool: Pool, logger?: Pick<Logger, 'log'>): Promise<void> {
+  if (shardEveryTournamentRequested()) await shardEveryTournament(pool, logger);
+  else if (shardNewTournamentsRequested()) await shardNewTournaments(pool, logger);
+}
+
 export async function shardEveryTournament(pool: Pool, logger?: Pick<Logger, 'log'>): Promise<number> {
-  for (const script of ['enable-record-sharding.sql', 'shard-every-tournament.sql']) {
+  for (const script of ['enable-record-sharding.sql', 'shard-new-tournaments.sql', 'shard-every-tournament.sql']) {
     await pool.query(await readFile(join(SCRIPTS_DIR, script), 'utf8'));
   }
   const {

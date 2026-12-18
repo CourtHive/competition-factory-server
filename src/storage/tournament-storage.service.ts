@@ -22,7 +22,9 @@ import {
   type ITournamentStorage,
 } from './interfaces/tournament-storage.interface';
 
+import { expectedFor } from './postgres/postgres-tournament.storage';
 import { toRow } from 'src/storage/postgres/calendarTournamentRow';
+import { withTournamentLock } from 'src/services/tournamentMutex';
 import { getCalendarEntry } from 'src/helpers/getCalendarEntry';
 import { isCalendarListed } from 'src/helpers/calendarListing';
 import { isTestTournamentId } from 'src/common/constants/test';
@@ -103,13 +105,19 @@ export class TournamentStorageService {
     tournamentRecord,
     ownerEpoch,
     userId,
+    expectedServerUpdatedAt,
   }: {
     tournamentRecord: any;
     ownerEpoch?: number;
     userId?: string;
+    expectedServerUpdatedAt?: string | null;
   }) {
     return this.saveWithIndexes(tournamentRecord, userId, () =>
-      this.tournamentStorage.saveTournamentRecord({ tournamentRecord, ownerEpoch }),
+      this.tournamentStorage.saveTournamentRecord({
+        tournamentRecord,
+        ownerEpoch,
+        ...(expectedServerUpdatedAt !== undefined && { expectedServerUpdatedAt }),
+      }),
     );
   }
 
@@ -220,6 +228,8 @@ export class TournamentStorageService {
     projectionMode: 'deltas' | 'snapshot';
     ownerEpoch?: number;
     userId?: string;
+    /** Per tournament: write only if its row is still at this `serverUpdatedAt` (null: does not exist yet). */
+    expectedServerUpdatedAt?: Record<string, string | null>;
   }) {
     const tournamentRecords = this.extractTournamentRecords(params);
     // Per-tournament serialised byte size, surfaced for the load profile
@@ -234,6 +244,7 @@ export class TournamentStorageService {
         tournamentRecord: tournamentRecords[tournamentId],
         ownerEpoch: params.ownerEpoch,
         userId: params.userId,
+        expectedServerUpdatedAt: expectedFor(params.expectedServerUpdatedAt, tournamentId),
       });
       if (result.error) return result;
       bytes[tournamentId] = result.bytes ?? 0;
@@ -281,9 +292,33 @@ export class TournamentStorageService {
     userContext?: UserContext;
     auditService?: any;
   }): Promise<{ removed?: boolean; error?: string; errorCode?: string }> {
+    // Under the tournament lock, like every write: a save that lands between the read and the delete would otherwise
+    // be missing from the archive. Not re-entrant: no caller of removeTournamentRecords holds the lock.
+    return withTournamentLock([tournamentId], () =>
+      this.deleteLockedTournament({ tournamentId, user, userContext, auditService }),
+    );
+  }
+
+  private async deleteLockedTournament({
+    tournamentId,
+    user,
+    userContext,
+    auditService,
+  }: {
+    tournamentId: string;
+    user?: any;
+    userContext?: UserContext;
+    auditService?: any;
+  }): Promise<{ removed?: boolean; error?: string; errorCode?: string }> {
     const existing: any = await this.tournamentStorage.findTournamentRecord({ tournamentId });
-    const existingRecord = existing?.tournamentRecord;
-    if (!existingRecord) return { removed: false }; // Nothing to delete.
+    let existingRecord = existing?.tournamentRecord;
+    if (!existingRecord) {
+      // A row whose record cannot be read (data NULL and no shell) holds nothing but its own columns. It is still
+      // authorized, date-guarded, archived (as that identity, marked) and deleted, rather than left undeletable.
+      const row = await this.tournamentStorage.findUnreadableTournamentRow?.({ tournamentId });
+      if (!row) return { removed: false }; // Nothing to delete.
+      existingRecord = unreadableRecordStub(tournamentId, row);
+    }
 
     if (!this.isDeleteAuthorized(existingRecord, user, userContext)) {
       return { error: 'Not authorized to delete this tournament', errorCode: 'ERR_DELETE_FORBIDDEN' };
@@ -557,4 +592,20 @@ export class TournamentStorageService {
       (params?.tournamentRecord ? { [params.tournamentRecord.tournamentId]: params.tournamentRecord } : {})
     );
   }
+}
+
+/** What an unreadable tournaments row (data NULL, no shell) is archived and guarded as: its identity, marked. */
+export function unreadableRecordStub(
+  tournamentId: string,
+  row: { providerId?: string; startDate?: string; endDate?: string },
+): any {
+  return {
+    tournamentId,
+    ...(row.providerId && { parentOrganisation: { organisationId: row.providerId } }),
+    ...(row.startDate && { startDate: row.startDate }),
+    ...(row.endDate && { endDate: row.endDate }),
+    extensions: [
+      { name: 'unreadableRecord', value: { reason: 'tournaments.data NULL and no shell; nothing to archive' } },
+    ],
+  };
 }

@@ -26,6 +26,10 @@
 
 import { queryGovernor } from 'competition-factory';
 import pg from 'pg';
+import { loadRecordReader, readStoredRecord } from './lib/storedRecord.mjs';
+
+// CFS's own record reader: either storage layout (a sharded tournament's tournaments.data is NULL).
+const readTournamentRows = loadRecordReader();
 
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
@@ -70,7 +74,15 @@ async function main() {
     return;
   }
 
-  const totals = { calendars: 0, entries: 0, published: 0, unpublished: 0, missingRecord: 0, changed: 0 };
+  const totals = {
+    calendars: 0,
+    entries: 0,
+    published: 0,
+    unpublished: 0,
+    missingRecord: 0,
+    unreadableRecord: 0,
+    changed: 0,
+  };
 
   for (const { provider_abbr: abbr, tournaments: stored } of calendars) {
     const tournaments = (typeof stored === 'string' ? JSON.parse(stored) : stored) ?? [];
@@ -82,13 +94,11 @@ async function main() {
     for (const entry of tournaments) {
       totals.entries += 1;
 
-      const { rows } = await pool.query('SELECT data FROM tournaments WHERE tournament_id = $1 LIMIT 1', [
-        entry.tournamentId,
-      ]);
-      if (!rows.length) {
+      const stored = await readStoredRecord(pool, readTournamentRows, entry.tournamentId);
+      if (!stored.exists || !stored.record) {
         // In the calendar, absent from storage. `calendarAudit` already reports these.
         // Leave the flag off: we cannot establish publish state, and withholding is correct.
-        totals.missingRecord += 1;
+        stored.exists ? (totals.unreadableRecord += 1) : (totals.missingRecord += 1);
         if (entry.published !== false) {
           entry.published = false;
           changedHere += 1;
@@ -96,8 +106,7 @@ async function main() {
         continue;
       }
 
-      const record = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-      const published = isPublished(record);
+      const published = isPublished(stored.record);
       published ? (totals.published += 1) : (totals.unpublished += 1);
 
       if (entry.published !== published) {
@@ -126,6 +135,7 @@ async function main() {
       `  published      ${totals.published}\n` +
       `  unpublished    ${totals.unpublished}\n` +
       `  no record      ${totals.missingRecord}\n` +
+      `  unreadable     ${totals.unreadableRecord}\n` +
       `  stamped        ${totals.changed}`,
   );
 

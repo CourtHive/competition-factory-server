@@ -12,7 +12,8 @@
  *   (default 60: how long a tournament's dates, provider and links are trusted before they are read again),
  *   `CFS_ROUTER_HEALTH_SECONDS` (default 5: how often each process is probed), `CFS_ROUTER_EPSILON` (default 0.25: the
  *   bounded-load slack), `CFS_ROUTER_KEEP_EPSILON` (default twice the slack: an active tournament stays on the process
- *   that owns it until that process holds more than `1 +` this times the pool's average load; at least the slack), and
+ *   that owns it until that process holds more than `1 +` this times the pool's average load, and never less than the
+ *   average plus one tournament; at least the slack), and
  *   `REDIS_URL`, CFS's own Redis, on which placement changes are announced. Without
  *   `REDIS_URL` an override change reaches the router at its next refresh.
  * - `CFS_ROUTER_PORT` (default 8386): the port the router listens on. 8383 to 8385 are CFS, the relay and the audit

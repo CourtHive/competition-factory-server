@@ -215,4 +215,57 @@ describe('bounded-load placement with current owners', () => {
     for (const t of start) expect(reversed.get(t.tournamentId)).toBe(forward.get(t.tournamentId));
     expect(() => placeBoundedLoad([], ['p'], { epsilon: 0.5, keepEpsilon: 0.25 })).toThrow('INVALID_KEEP_EPSILON');
   });
+
+  it('never holds a process to less than the average plus one tournament: two may stay where they are claimed', () => {
+    // 13 equal tournaments on 14 processes, two claimed by one: (1 + 0.5) x 13/14 is less than two tournaments.
+    const pool = processes(14);
+    const all = ids(13).map((tournamentId, i) => ({ tournamentId, current: `cfs-${i === 12 ? 0 : i}` }));
+    const placed = placeBoundedLoad(all, pool, { epsilon: 0.25, keepEpsilon: 0.5 });
+    expect(1.5 * (13 / 14)).toBeLessThan(2);
+    expect(placed.keepCapacity).toBe(2);
+    expect([...placed.decisions.values()].every((decision) => decision === 'kept')).toBe(true);
+    expect(placed.loads.get('cfs-0')).toBe(2);
+
+    // A third claimed there is over the floor and is moved.
+    const crowded = [...all, { tournamentId: 'third', current: 'cfs-0' }];
+    const third = placeBoundedLoad(crowded, pool, { epsilon: 0.25, keepEpsilon: 0.5 });
+    expect([...third.decisions.values()].filter((decision) => decision === 'displaced')).toHaveLength(1);
+    expect(third.loads.get('cfs-0')).toBe(2);
+  });
+
+  it('in a large pool the floor binds only for a tournament that is large next to the average', () => {
+    const pool = processes(4);
+    // Average 25, largest 4: the floor (29) is under 1.5 x 25, so the cap stays 37.5.
+    const even = ids(40).map((tournamentId, i) => ({ tournamentId, load: (i % 4) + 1 }));
+    expect(placeBoundedLoad(even, pool, { keepEpsilon: 0.5 }).keepCapacity).toBe(37.5);
+    // One record of 40 beside them: average 35, floor 40 + 40 = 80 over 1.5 x 35 = 52.5.
+    const giant = [...even, { tournamentId: 'giant', load: 40 }];
+    expect(placeBoundedLoad(giant, pool, { keepEpsilon: 0.5 }).keepCapacity).toBe(80);
+  });
+
+  it('reports how each tournament was decided', () => {
+    // Average 3 on two processes; keep cap max(1.5 x 3, 3 + 2) = 5. On a: A and B (2 each) are kept, 4; E (2, last
+    // on id) would make 6, so it is displaced.
+    const placed = placeBoundedLoad(
+      [
+        { tournamentId: 'A', load: 2, current: 'a' },
+        { tournamentId: 'B', load: 2, current: 'a' },
+        { tournamentId: 'E', load: 2, current: 'a' },
+        { tournamentId: 'C', load: 0, current: 'elsewhere' },
+        { tournamentId: 'D', load: 0 },
+      ],
+      ['a', 'b'],
+      { epsilon: 0.25, keepEpsilon: 0.5 },
+    );
+    expect(Object.fromEntries(placed.decisions)).toEqual({
+      A: 'kept',
+      B: 'kept',
+      E: 'displaced',
+      C: 'ownerNotInPool',
+      D: 'noOwner',
+    });
+    expect(placed.byTournament.get('A')).toBe('a');
+    expect(placed.byTournament.get('E')).toBe('b');
+    expect(placed.decisions.size).toBe(placed.byTournament.size);
+  });
 });
