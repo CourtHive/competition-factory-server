@@ -1,5 +1,28 @@
 # Changelog
 
+## [5.4.0](https://github.com/CourtHive/competition-factory-server/compare/v5.3.0...v5.4.0) (2026-12-18)
+
+
+### Features
+
+* **router:** count placement decisions and in-pool moves by cause ([#1452](https://github.com/CourtHive/competition-factory-server/issues/1452)) ([93373e8](https://github.com/CourtHive/competition-factory-server/commit/93373e8c8a542bbcfea579db7747a5764265e599))
+* **routing:** place a new tournament against current loads on its first route ([a924339](https://github.com/CourtHive/competition-factory-server/commit/a92433901b0208150b0aef95f37c81a1810d751b))
+* **routing:** place a new tournament against current loads on its first route ([#1462](https://github.com/CourtHive/competition-factory-server/issues/1462)) ([a924339](https://github.com/CourtHive/competition-factory-server/commit/a92433901b0208150b0aef95f37c81a1810d751b))
+* **routing:** the keep cap never falls below the average plus one tournament ([fbdac67](https://github.com/CourtHive/competition-factory-server/commit/fbdac67b5f752d6b286524e2800991b781ceba36))
+* **routing:** the keep cap never falls below the average plus one tournament ([#1463](https://github.com/CourtHive/competition-factory-server/issues/1463)) ([fbdac67](https://github.com/CourtHive/competition-factory-server/commit/fbdac67b5f752d6b286524e2800991b781ceba36))
+* **storage:** shard new tournaments by default with an operator script ([#1458](https://github.com/CourtHive/competition-factory-server/issues/1458)) ([9ba48d7](https://github.com/CourtHive/competition-factory-server/commit/9ba48d7e2393d702d06e4aa57c9c1acd91dde724))
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.5.0 ([#1465](https://github.com/CourtHive/competition-factory-server/issues/1465)) ([03be266](https://github.com/CourtHive/competition-factory-server/commit/03be2661e5b9b91a8faa99a92f76854ab5a260f5))
+* **factory:** /factory/generate reports a refused save instead of success ([#1453](https://github.com/CourtHive/competition-factory-server/issues/1453)) ([ad845a4](https://github.com/CourtHive/competition-factory-server/commit/ad845a4eb18a83930d79a8e471598bf443a65122))
+* **providers:** archive a row with no readable record as its identity ([#1459](https://github.com/CourtHive/competition-factory-server/issues/1459)) ([baecdeb](https://github.com/CourtHive/competition-factory-server/commit/baecdeb15c105a9edf925b991c346b416448f9d0))
+* **scripts:** the calendar backfills read records in either storage layout ([#1457](https://github.com/CourtHive/competition-factory-server/issues/1457)) ([755f8a4](https://github.com/CourtHive/competition-factory-server/commit/755f8a41eeb1e710cfcb067c84040d926d5be610))
+* **scripts:** the record audits read records in either storage layout ([#1464](https://github.com/CourtHive/competition-factory-server/issues/1464)) ([47c29b6](https://github.com/CourtHive/competition-factory-server/commit/47c29b6f8a63c929458ee013f24f980553c3b46c))
+* **storage:** make a conditional whole-record save decide in the writing statement ([#1455](https://github.com/CourtHive/competition-factory-server/issues/1455)) ([919e979](https://github.com/CourtHive/competition-factory-server/commit/919e97901f1abd61f21ef33a2a8869a16cd9923d))
+* **storage:** sharding-default specs in both layouts; delete under the lock and of unreadable rows ([#1454](https://github.com/CourtHive/competition-factory-server/issues/1454)) ([c52136a](https://github.com/CourtHive/competition-factory-server/commit/c52136a753e74a115e1bc18caef7862dfd169ac3))
+
 ## [5.3.0](https://github.com/CourtHive/competition-factory-server/compare/v5.2.0...v5.3.0) (2026-12-16)
 
 
