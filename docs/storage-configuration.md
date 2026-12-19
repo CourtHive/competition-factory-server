@@ -186,3 +186,64 @@ membership exists only in the router's `CFS_ROUTER_POOLS`), so a pool budget is 
 ratio, bytes reused and transferred, the cold read penalty, fills, rejected fills and evictions by cause, and what the
 cache holds, in total and by lifecycle class. Sustained `budget` evictions of `live` bodies alongside a falling hit
 ratio say the budget is too small for the live tournaments that process serves.
+
+## Shard drift sentinel
+
+A scheduled check of the drift view (`tournament_shard_drift`, migration 071) over the tournaments in the
+`sharded` layout (migration 081; `src/modules/shard-drift/`). A tournament it finds drifted is **quarantined**:
+partial saves stop for it and an alert goes out, once, until an operator clears it.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `CFS_SHARD_DRIFT_SENTINEL_MS` | unset: **off** | Scan interval in milliseconds. Unset, empty or `0` starts no timer. Values below 10000 are raised to 10000. A value that is not a number leaves it off, logs an ERROR at boot and shows as WARN in `GET /admin/config/readiness`. |
+| `CFS_SHARD_DRIFT_SENTINEL_BATCH` | `25` | Sharded tournaments checked per tick, at most 500. |
+
+Off by default, like every other sharding switch. Turn it on together with `CFS_PARTIAL_SHARD_MUTATIONS`;
+the readiness check warns when partial saves are on and the sentinel is off. While both are off, the
+sentinel does nothing and nothing reads the quarantine table.
+
+**What a tick does.** It takes a transaction-scoped advisory lock, so only one tick runs at a time across
+every CFS process. If the last tick (on any process) ran less than 90% of an interval ago, it stops there,
+so several processes with the same setting still scan once per interval between them. It then checks the
+next batch of sharded tournaments in `tournament_id` order, starting after the last tick's cursor, and
+wraps to the start at the end. The drift view is narrowed to the batch: the predicate reaches the
+`tournaments` primary key, so only those tournaments are compared. Each row is compared with its part of
+the record (or the rows with each other); no record is combined in Postgres. The tick runs under a 30 s
+statement timeout. Its state (`cursor`, `last_tick_at`, counts for the current pass) is the one row of
+`shard_drift_sentinel_state`.
+
+**The quarantine.** A drifted tournament gets an open row in `shard_drift_quarantine`: when it was found,
+by which process, and which rows disagree (`detail`, from `tournament_shard_drift_detail`). A tournament
+still drifting on later ticks is counted again (`seen_count`, `last_seen_at`), not quarantined or alerted
+again. A row an operator inserts by hand is fenced at once and alerted on the next tick.
+
+**The fence.** While a tournament has an open quarantine, a mutation that would have been partial loads
+and saves the whole record instead. That is what every tournament does with `CFS_PARTIAL_SHARD_MUTATIONS`
+off, so the fence never makes a tournament less writable than the flag being off. A quarantine lookup
+that fails counts as quarantined; it runs under a savepoint, so the failure does not spoil the command's
+transaction for the whole-record read that follows. A database migration 081 has not reached holds no
+quarantine and fences nothing. The check runs inside the tournament lock, before the read: a mutation
+that starts after the quarantine commits is whole. One that was already between its read and its save
+finishes as a partial save, the same exposure as drift arising between two ticks.
+
+A whole-record save rewrites every row from the record the server read. If that record carries the drift
+(a draw whose JSON names another `drawId`, say), the rows agree again afterwards under the drifted value,
+and the drift view no longer finds the tournament. The rows are consistent, not necessarily right, which
+is why a quarantine is never cleared automatically.
+
+**The alert.** One Nest `ERROR` line, context `ShardDriftSentinel`, starting `SHARD DRIFT in tournament
+<id>`, per quarantine. The production log watcher (courthive-notify) posts Nest ERRORs to the CFS errors
+topic, so no other transport or setting is involved. The line is written inside the tick's transaction,
+before the row is marked `alerted_at`; a tick that fails to commit alerts again on the next one.
+
+**Operator surface** (super-admin):
+
+- `GET /admin/shard-drift`: this process's sentinel counters (ticks, skipped ticks, tournaments
+  checked, drift found, quarantined, alerted, failures, last tick), how many partial saves the fence
+  turned whole (`fence.partialSavesDowngraded`), the open quarantines with whether each still drifts,
+  and the walk's state.
+- `POST /admin/shard-drift/tick`: one tick now, even with the timer off. Bounded like any tick.
+- `POST /admin/shard-drift/:tournamentId/clear`: clear the quarantine once the rows are repaired.
+  Refused with `outcome: "still-drifting"` while the drift view still finds the tournament; the
+  clearing user is recorded in `cleared_by`. The same from SQL:
+  `SELECT clear_shard_drift_quarantine('<tournamentId>', '<who>')`.

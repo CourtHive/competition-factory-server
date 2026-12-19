@@ -1,5 +1,7 @@
 import { COMPETITION_CLOCK_ENV, getPinnedCompetitionClock } from '../factory/engines/competitionClockConfig';
 import { IMPORT_BODY_LIMIT_ENV, IMPORT_ROUTES, resolveImportBodyLimit } from '../../common/bodyParsers';
+import { partialShardMutationsEnabled } from '../factory/helpers/executionQueuePartial';
+import { SENTINEL_INTERVAL_ENV, sentinelConfig } from '../shard-drift/shardDriftConfig';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 
 /**
@@ -121,7 +123,28 @@ export class ConfigReadinessService implements OnApplicationBootstrap {
       }),
       this.checkNodeVersion(),
       this.checkImportBodyLimit(),
+      this.checkShardDriftSentinel(),
     ];
+  }
+
+  /**
+   * The drift sentinel (src/modules/shard-drift). Off is the default and fine while partial saves are off; with them on,
+   * nothing scans for drift, so a drifted tournament keeps taking partial saves until someone looks: WARN.
+   */
+  private checkShardDriftSentinel(): ReadinessCheck {
+    const name = 'shard-drift-sentinel';
+    const { intervalMs, batch, invalid } = sentinelConfig();
+    if (invalid?.length)
+      return { name, level: 'WARN', status: 'warn', detail: `OFF: ${invalid.join(', ')} is not a usable setting` };
+    if (intervalMs) return { name, level: 'INFO', status: 'ok', detail: `every ${intervalMs} ms, ${batch} a tick` };
+    if (partialShardMutationsEnabled())
+      return {
+        name,
+        level: 'WARN',
+        status: 'warn',
+        detail: `off while CFS_PARTIAL_SHARD_MUTATIONS=true: set ${SENTINEL_INTERVAL_ENV}`,
+      };
+    return { name, level: 'INFO', status: 'ok', detail: 'off (partial shard mutations off)' };
   }
 
   /** The body limit on the record-import routes (src/common/bodyParsers.ts); a value that is not a size is ignored. */

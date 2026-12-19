@@ -1,10 +1,13 @@
 import {
   fetchPartialForMutation,
+  partialShardMutationStats,
   partialShardMutationsEnabled,
+  resetPartialShardMutationStats,
   recordPartialSaveEvidence,
   withRoster,
 } from './executionQueuePartial';
 import { mkdtempSync, readFileSync } from 'node:fs';
+import { Logger } from '@nestjs/common';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -82,6 +85,51 @@ describe('partial shard mutations: planning', () => {
       await fetchPartialForMutation({ methods, tournamentIds: ['t'], storage: { readerForTournament: () => read } }),
     ).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('never reads a tournament the drift sentinel has quarantined, and counts it', async () => {
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
+    resetPartialShardMutationStats();
+    const read = vi.fn();
+    const methods = [
+      { method: 'setMatchUpFormat', params: { drawId: 'd1', eventId: 'e1', matchUpFormat: 'SET1-S:6/TB7' } },
+    ];
+    const shardDriftQuarantined = vi.fn().mockResolvedValue(true);
+    const storage = { readerForTournament: () => read, shardDriftQuarantined };
+    expect(await fetchPartialForMutation({ methods, tournamentIds: ['t'], storage })).toBeUndefined();
+    expect(shardDriftQuarantined).toHaveBeenCalledWith('t');
+    expect(read).not.toHaveBeenCalled();
+    expect(partialShardMutationStats()).toMatchObject({ quarantined: 1, partial: 0 });
+  });
+
+  it('takes a quarantine lookup that fails as quarantined', async () => {
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
+    resetPartialShardMutationStats();
+    const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    const read = vi.fn();
+    const methods = [
+      { method: 'setMatchUpFormat', params: { drawId: 'd1', eventId: 'e1', matchUpFormat: 'SET1-S:6/TB7' } },
+    ];
+    const storage = {
+      readerForTournament: () => read,
+      shardDriftQuarantined: vi.fn().mockRejectedValue(new Error('connection lost')),
+    };
+    expect(await fetchPartialForMutation({ methods, tournamentIds: ['t'], storage })).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(partialShardMutationStats().quarantined).toBe(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('quarantine lookup failed'), 'ShardDriftFence');
+    warn.mockRestore();
+  });
+
+  it('reads a tournament that is not quarantined', async () => {
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
+    const read = vi.fn().mockResolvedValue({ kind: 'fallback', reason: 'missing-shards-or-layout' });
+    const methods = [
+      { method: 'setMatchUpFormat', params: { drawId: 'd1', eventId: 'e1', matchUpFormat: 'SET1-S:6/TB7' } },
+    ];
+    const storage = { readerForTournament: () => read, shardDriftQuarantined: vi.fn().mockResolvedValue(false) };
+    await fetchPartialForMutation({ methods, tournamentIds: ['t'], storage });
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('writes one evidence line per partial save in a test environment, and nothing in production', () => {

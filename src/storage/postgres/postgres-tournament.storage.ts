@@ -46,6 +46,10 @@ export function expectedFor(expected: Record<string, string | null> | undefined,
   return expected[tournamentId] ?? null;
 }
 
+// Postgres error codes for an object that does not exist: a database migration 081 has not reached.
+const UNDEFINED_FUNCTION = '42883';
+const UNDEFINED_TABLE = '42P01';
+
 export const TOURNAMENT_CHANGED_SINCE_READ = 'Tournament changed since it was read';
 
 const INSERT_TOURNAMENT = `INSERT INTO tournaments (tournament_id, provider_id, tournament_name, start_date, end_date, data, owner_epoch, updated_at)
@@ -147,6 +151,35 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const reader = this.physicalReaders.get(tournamentId);
     if (reader || !this.physicalReadersForAll || !tournamentId) return reader;
     return this.physicalReader(tournamentId, this.physicalReaderCache);
+  }
+
+  /**
+   * An open drift quarantine (migration 081; src/modules/shard-drift), read where the caller's command reads. Inside a
+   * command transaction the lookup runs under a savepoint, sent with it as one round trip, so a lookup that fails
+   * leaves the command's transaction usable for the whole-record read the fence then takes. A database without 081
+   * (the function or table absent) holds no quarantine, and says so; any other failure is thrown for the fence to
+   * count as quarantined.
+   */
+  async shardDriftQuarantined(tournamentId: string): Promise<boolean> {
+    const client = commandClient(this.pool);
+    try {
+      if (!client) {
+        const { rows } = await this.pool.query('SELECT shard_drift_quarantined($1) AS quarantined', [tournamentId]);
+        return rows[0]?.quarantined === true;
+      }
+      const results: any = await client.query(
+        `SAVEPOINT shard_drift_fence; SELECT shard_drift_quarantined(${client.escapeLiteral(tournamentId)}) AS quarantined;
+         RELEASE SAVEPOINT shard_drift_fence`,
+      );
+      return results[1]?.rows?.[0]?.quarantined === true;
+    } catch (error: any) {
+      if (client)
+        await client
+          .query('ROLLBACK TO SAVEPOINT shard_drift_fence; RELEASE SAVEPOINT shard_drift_fence')
+          .catch(() => undefined);
+      if (error?.code === UNDEFINED_FUNCTION || error?.code === UNDEFINED_TABLE) return false;
+      throw error;
+    }
   }
 
   async findTournamentRecord({ tournamentId }: { tournamentId: string }) {
