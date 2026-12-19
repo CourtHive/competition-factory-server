@@ -1,3 +1,7 @@
+import { UserCtx, type UserContext } from '../account/auth/decorators/user-context.decorator';
+import { checkedObject, matchRequest, validOperatorId } from './matchRequest';
+import { OperatorMatchService } from './operator-match.service';
+import { checkInRequest } from './checkInRequest';
 import { scoreRequest } from './scoreRequest';
 import {
   Body,
@@ -11,9 +15,6 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { UserCtx, type UserContext } from '../account/auth/decorators/user-context.decorator';
-import { OperatorMatchService } from './operator-match.service';
-import { checkedObject, matchRequest, validOperatorId } from './matchRequest';
 
 @Injectable()
 export class OperatorMatchEnabled implements CanActivate {
@@ -42,6 +43,13 @@ export class OperatorController {
   match(@Body() body: unknown, @UserCtx() user?: UserContext) {
     return this.matches.read(matchRequest(body), user);
   }
+  @Post('check-in')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  checkIn(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.matches.checkIn(checkInRequest(body), user);
+  }
+
   @Post('score')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

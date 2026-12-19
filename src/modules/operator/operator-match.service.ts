@@ -1,7 +1,23 @@
-import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { commandFingerprint } from 'src/storage/postgres/commandReceipts';
-import { operatorScorePrecondition, scoreRequest } from './scoreRequest';
+import { MutationAuthorizationService } from '../factory/mutation-authorization.service';
+import { stampPresenceAttestations } from '../messaging/tmx/stampOperatorAttribution';
+import type { UserContext } from '../account/auth/decorators/user-context.decorator';
+import { enrichTargetFromRecord } from '../factory/helpers/resolveMutationTarget';
+import { isProviderAdministrator } from '../factory/helpers/providerAdminMethods';
+import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { FactoryHttpDelivery } from '../factory/factory-http-delivery.service';
+import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
+import { sessionProviderId } from '../factory/helpers/actingProviderScope';
+import { GRANT_STORAGE, type IGrantStorage } from 'src/storage/interfaces';
+import { loadFetchedRecords } from '../factory/helpers/loadFetchedRecords';
+import { commandFingerprint } from 'src/storage/postgres/commandReceipts';
+import { isLiveScoringGrant } from '../factory/helpers/liveScoringGrant';
+import { recordRevision } from 'src/storage/postgres/recordRevision';
+import { operatorPrecondition, scoreRequest } from './scoreRequest';
+import asyncGlobalState from '../factory/engines/asyncGlobalState';
+import { checkInMethod, checkInRequest } from './checkInRequest';
+import { queryEngine } from '../factory/engines/queryEngine';
+import { matchPresence } from './matchPresence';
+import type { MatchIds } from './matchRequest';
 import {
   ConflictException,
   ForbiddenException,
@@ -10,20 +26,13 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { isTargetInScope, requiredTargetFields } from '../factory/helpers/grantScope';
-import { isLiveScoringGrant } from '../factory/helpers/liveScoringGrant';
-import { MutationAuthorizationService } from '../factory/mutation-authorization.service';
-import { enrichTargetFromRecord } from '../factory/helpers/resolveMutationTarget';
-import { isProviderAdministrator } from '../factory/helpers/providerAdminMethods';
-import { sessionProviderId } from '../factory/helpers/actingProviderScope';
-import { TournamentStorageService } from 'src/storage/tournament-storage.service';
-import { GRANT_STORAGE, type IGrantStorage } from 'src/storage/interfaces';
-import { loadFetchedRecords } from '../factory/helpers/loadFetchedRecords';
-import asyncGlobalState from '../factory/engines/asyncGlobalState';
-import { queryEngine } from '../factory/engines/queryEngine';
-import { recordRevision } from 'src/storage/postgres/recordRevision';
-import type { UserContext } from '../account/auth/decorators/user-context.decorator';
-import type { MatchIds } from './matchRequest';
+import {
+  grantCoversMethod,
+  isEvaluableScope,
+  isWithinWindow,
+  isTargetInScope,
+  requiredTargetFields,
+} from '../factory/helpers/grantScope';
 
 @Injectable()
 export class OperatorMatchService {
@@ -46,7 +55,7 @@ export class OperatorMatchService {
     if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
     const result = await this.storage.fetchTournamentRecords({ tournamentId: ids.tournamentId, captureRevision: true });
     const record = result.tournamentRecords?.[ids.tournamentId];
-    const audience = await this.authorize(ids, user, record);
+    const { audience, canCheckIn } = await this.authorize(ids, user, record, true);
     footprintLocality?.observeAccess({
       kind: 'read',
       route: 'operator',
@@ -55,15 +64,18 @@ export class OperatorMatchService {
       eligible: false, // The operator DTO requires the full record.
       version: recordRevision(record),
     });
-    return this.matchDto(ids, record, audience);
+    if (!canCheckIn) return this.matchDto(ids, record, audience);
+    const detail = this.matchDto(ids, record, audience, true);
+    const { checkInAllowed, ...match } = detail.match;
+    return { ...detail, match, presence: { ...matchPresence(ids, record, user.userId), checkInAllowed } };
   }
 
   private async evaluate(ids: MatchIds, user: UserContext, record) {
-    const audience = await this.authorize(ids, user, record);
+    const { audience } = await this.authorize(ids, user, record);
     return this.matchDto(ids, record, audience);
   }
 
-  private async authorize(ids: MatchIds, user: UserContext, record) {
+  private async authorize(ids: MatchIds, user: UserContext, record, includeCheckIn = false) {
     const provider = sessionProviderId(user);
     if (
       !provider ||
@@ -94,7 +106,90 @@ export class OperatorMatchService {
     });
     if (denial !== null) throw new ForbiddenException();
     if (!draw) throw new NotFoundException();
-    return isProviderAdministrator(user, provider) ? 'director' : 'recorder';
+    const audience = isProviderAdministrator(user, provider) ? 'director' : 'recorder';
+    // A score grant never confers the right to see or change individual presence.
+    const checkInCovered =
+      includeCheckIn &&
+      rows.some(
+        (grant) =>
+          grant.userId === user.userId &&
+          grant.providerId === provider &&
+          grant.tournamentId === ids.tournamentId &&
+          isWithinWindow(grant) &&
+          grantCoversMethod(grant.capability, checkInMethod) &&
+          isEvaluableScope(grant.scope) &&
+          isTargetInScope(grant.scope, enrichTargetFromRecord(ids, targetRecord, requiredTargetFields(grant.scope))),
+      );
+    const canCheckIn =
+      checkInCovered &&
+      (await this.authorization.gate({
+        officialScoringProvider: provider,
+        userContext: user,
+        tournamentIds: [ids.tournamentId],
+        requestedMethods: [checkInMethod],
+        methods: [{ method: checkInMethod, params: ids }],
+        actor: user.userId,
+      })) === null;
+    return { audience, canCheckIn } as const;
+  }
+
+  async checkIn(command: ReturnType<typeof checkInRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const { target, participantId, checkedIn, commandId } = command;
+    const ensureAccess = async (record) => {
+      const { audience, canCheckIn } = await this.authorize(target, user, record, true);
+      if (!canCheckIn) throw new ForbiddenException();
+      return audience;
+    };
+    // Check before receipt lookup as well as on a fresh execution inside the tournament lock.
+    const snapshot = await this.storage.fetchTournamentRecords({ tournamentId: target.tournamentId });
+    await ensureAccess(snapshot.tournamentRecords?.[target.tournamentId]);
+    const methods = [
+      {
+        method: checkInMethod,
+        params: {
+          ...target,
+          participantId,
+          checkedIn,
+          attributedTo: { attributionType: 'USER', userId: user.userId },
+        },
+      },
+    ];
+    const assertion = async (records) => {
+      const record = records[target.tournamentId];
+      const audience = await ensureAccess(record);
+      if (!this.matchDto(target, record, audience, true).match.checkInAllowed)
+        throw new ConflictException('Check-in closed');
+      const current = matchPresence(target, record, user.userId);
+      if (
+        !current.participants.some((p) => p.participantId === participantId) ||
+        (!checkedIn && !current.checkOutAllowed)
+      )
+        throw new ConflictException('Check-in changed');
+      // Timestamp at execution, never at the client or while waiting for the lock.
+      stampPresenceAttestations({ methods });
+    };
+    const receipt = await this.delivery.commit({
+      tournamentIds: [target.tournamentId],
+      methods,
+      rollbackOnError: true,
+      commandId,
+      commandActor: user.userId,
+      userId: user.userId,
+      userEmail: user.email,
+      source: 'api',
+      serverStamped: true,
+      commandFingerprint: commandFingerprint({
+        tournamentId: target.tournamentId,
+        methods: [{ kind: 'operator-check-in' }, ...methods],
+        rollbackOnError: true,
+      }),
+      [operatorPrecondition]: assertion,
+    });
+    if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Check-in refused');
+    if (!receipt?.success || !receipt.durableReceipt || typeof receipt.results?.[0]?.changed !== 'boolean')
+      throw new ServiceUnavailableException();
+    return { commandId, accepted: true, changed: receipt.results[0].changed };
   }
 
   async score(command: ReturnType<typeof scoreRequest>, user?: UserContext) {
@@ -127,21 +222,26 @@ export class OperatorMatchService {
         methods: [{ kind: 'operator-score', intent, revision }, ...methods],
         rollbackOnError: true,
       }),
-      [operatorScorePrecondition]: assertion,
+      [operatorPrecondition]: assertion,
     });
     if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
     return { commandId, accepted: true };
   }
 
-  private matchDto(ids: MatchIds, record, audience: 'recorder' | 'director') {
+  private matchDto(ids: MatchIds, record, audience: 'recorder' | 'director', includeCheckIn = false) {
     const revision = recordRevision(record);
     if (!revision) throw new ServiceUnavailableException('Revision unavailable');
     return asyncGlobalState.runWithInstanceState(() => {
       // Without a copy (P67), like the mutation path: the record was parsed from its own row for this request.
       if (loadFetchedRecords({ [ids.tournamentId]: record }).error) throw new ServiceUnavailableException();
-      const reply = queryEngine.matchUpActions({ ...ids, operatorAudience: audience });
+      const reply = queryEngine.matchUpActions({
+        ...ids,
+        operatorAudience: audience,
+        ...(includeCheckIn ? { includeCheckIn } : {}),
+      });
       if (reply.error) throw new NotFoundException();
-      if (!reply.operatorMatch) throw new ServiceUnavailableException('Operator query unavailable');
+      if (!reply.operatorMatch || (includeCheckIn && typeof reply.operatorMatch.checkInAllowed !== 'boolean'))
+        throw new ServiceUnavailableException('Operator query unavailable');
       return { ...ids, revision, match: reply.operatorMatch };
     });
   }
