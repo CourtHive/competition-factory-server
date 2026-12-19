@@ -3,7 +3,8 @@
 This is the operator's page for turning record sharding on in a deployment, opting single tournaments in and out,
 checking them, and turning everything off again. The design, measurements and program live in Mentat
 (`planning/CFS_HIVE_SCALE_PROGRAM.md`, item 1.7). [Storage Configuration](./storage-configuration.md) and the Storybook
-Storage Overview cover how storage works.
+Storage Overview cover how storage works; the drift sentinel and its quarantine are described in
+[Storage Configuration: Shard drift sentinel](./storage-configuration.md#shard-drift-sentinel).
 
 Commands below run from the deployed CFS release directory, with the same `.env` CFS uses (the `PG_*` settings).
 `psql` lines use those settings too:
@@ -30,17 +31,18 @@ a mutation load and write only the draws it touches.
 Each setting is read when a process starts, so a change needs a restart of the process that reads it (see
 [Restarting](#restarting)). All of them are off by default.
 
-| Setting                                                                                  | Read by                                                                 | What it does                                                                                                                                                                                                                                                                                                     | Off                                                                   |
-| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `enable-record-sharding.sql`                                                             | database                                                                | Installs the triggers that let a tournament be sharded, and lets `tournaments.data` be NULL. Nothing is sharded by this alone.                                                                                                                                                                                   | `disable-record-sharding.sql`                                         |
-| `shard-new-tournaments.sql`                                                              | database                                                                | Every tournament created afterwards is sharded from its first write. Existing tournaments are not touched.                                                                                                                                                                                                       | `DROP TRIGGER IF EXISTS tournaments_shard_by_default ON tournaments;` |
-| `CFS_PHYSICAL_FOOTPRINT_READS=true` with `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=id1,id2` | Factory-Server                                                          | Lets CFS read only the rows a request needs, for the tournaments named. Production must name them: `*` is refused there and an error is logged. A tournament not named always uses the whole-record path, even if it is sharded.                                                                                 | unset, or remove the id                                               |
-| `CFS_PARTIAL_SHARD_MUTATIONS=true`                                                       | Factory-Server                                                          | A mutation on a named, sharded tournament loads only the draws its footprint names plus the participants row, and saves only those rows. It is refused, writing nothing, if the tournament changed since the read; the client retries. A mutation that needs the whole record still takes the whole-record path. | unset or `false`                                                      |
-| `CFS_NARROWED_SHARD_WRITES`                                                              | Factory-Server                                                          | Which rows a partial save sends. `shadow`: everything it loaded, and any row that changed without the mutation naming it is logged as a miss. `on`: only the rows the mutation named. Anything else: everything loaded. Has no effect without partial mutations.                                                 | unset                                                                 |
-| `SHARD_SHADOW_SAMPLE_RATE`                                                               | Factory-Server                                                          | Report only. The fraction (0 to 1) of eligible mutations that are run a second time against a partial record off the request path and compared. It costs CPU.                                                                                                                                                    | `0` or unset                                                          |
-| `CFS_SHARD_CACHE_BYTES`                                                                  | Factory-Server                                                          | Bytes of shard bodies each process keeps between requests for the named tournaments. Each body is checked against its row's revision before it is used.                                                                                                                                                          | `0` or unset                                                          |
-| `PROJECTION_DELTA_MODE=deferred`                                                         | Factory-Server (writes intents) and Projection-Producer (builds deltas) | Read-model deltas are built by Projection-Producer after the save instead of inside the tournament lock. It needs `PROJECTION_OUTBOX_ENABLED=true` and a running Projection-Producer. Independent of sharding.                                                                                                   | `inline` or unset                                                     |
-| `READ_MODEL_TABLES`                                                                      | Projection-Producer                                                     | `unlogged` (**already the default**) or `logged`. The outbox writes no WAL when unlogged, and is rebuilt after a crash. A switch rewrites the table under an exclusive lock, so treat it as a maintenance action.                                                                                                | n/a                                                                   |
+| Setting                                                                                  | Read by                                                                 | What it does                                                                                                                                                                                                                                                                                                                                                                                                                        | Off                                                                   |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `enable-record-sharding.sql`                                                             | database                                                                | Installs the triggers that let a tournament be sharded, and lets `tournaments.data` be NULL. Nothing is sharded by this alone.                                                                                                                                                                                                                                                                                                      | `disable-record-sharding.sql`                                         |
+| `shard-new-tournaments.sql`                                                              | database                                                                | Every tournament created afterwards is sharded from its first write. Existing tournaments are not touched.                                                                                                                                                                                                                                                                                                                          | `DROP TRIGGER IF EXISTS tournaments_shard_by_default ON tournaments;` |
+| `CFS_PHYSICAL_FOOTPRINT_READS=true` with `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=id1,id2` | Factory-Server                                                          | Lets CFS read only the rows a request needs, for the tournaments named. Production must name them: `*` is refused there and an error is logged. A tournament not named always uses the whole-record path, even if it is sharded.                                                                                                                                                                                                    | unset, or remove the id                                               |
+| `CFS_PARTIAL_SHARD_MUTATIONS=true`                                                       | Factory-Server                                                          | A mutation on a named, sharded tournament loads only the draws its footprint names plus the participants row, and saves only those rows. It is refused, writing nothing, if the tournament changed since the read; the client retries. A mutation that needs the whole record still takes the whole-record path.                                                                                                                    | unset or `false`                                                      |
+| `CFS_NARROWED_SHARD_WRITES`                                                              | Factory-Server                                                          | Which rows a partial save sends. `shadow`: everything it loaded, and any row that changed without the mutation naming it is logged as a miss. `on`: only the rows the mutation named. Anything else: everything loaded. Has no effect without partial mutations.                                                                                                                                                                    | unset                                                                 |
+| `CFS_SHARD_DRIFT_SENTINEL_MS`                                                            | Factory-Server                                                          | Every this many milliseconds (at least 10000), checks a batch of sharded tournaments (`CFS_SHARD_DRIFT_SENTINEL_BATCH`, default 25) against the drift view and **quarantines** any that drifted: an alert goes out once, and its mutations stop being partial and load and save the whole record. They are never refused. Turn it on with partial mutations; the readiness check warns when partial mutations are on and it is off. | unset or `0`                                                          |
+| `SHARD_SHADOW_SAMPLE_RATE`                                                               | Factory-Server                                                          | Report only. The fraction (0 to 1) of eligible mutations that are run a second time against a partial record off the request path and compared. It costs CPU.                                                                                                                                                                                                                                                                       | `0` or unset                                                          |
+| `CFS_SHARD_CACHE_BYTES`                                                                  | Factory-Server                                                          | Bytes of shard bodies each process keeps between requests for the named tournaments. Each body is checked against its row's revision before it is used.                                                                                                                                                                                                                                                                             | `0` or unset                                                          |
+| `PROJECTION_DELTA_MODE=deferred`                                                         | Factory-Server (writes intents) and Projection-Producer (builds deltas) | Read-model deltas are built by Projection-Producer after the save instead of inside the tournament lock. It needs `PROJECTION_OUTBOX_ENABLED=true` and a running Projection-Producer. Independent of sharding.                                                                                                                                                                                                                      | `inline` or unset                                                     |
+| `READ_MODEL_TABLES`                                                                      | Projection-Producer                                                     | `unlogged` (**already the default**) or `logged`. The outbox writes no WAL when unlogged, and is rebuilt after a crash. A switch rewrites the table under an exclusive lock, so treat it as a maintenance action.                                                                                                                                                                                                                   | n/a                                                                   |
 
 These are **not** for Monday, and should stay as they are:
 
@@ -73,8 +75,8 @@ Turn on one layer at a time, and leave each one running clean before adding the 
 1. **The build.** The release you are running must include `src/scripts/sharding/shard-tournament.mjs` and its compiled
    module `build/src/storage/postgres/shardingOperator.js`. CFS 5.4.0 does not. If it is missing, run the CFS release
    that adds it first. The SQL scripts are in 5.4.0.
-2. **Migrations.** Every migration up to and including `080-shard-by-default-never-refuses-a-tournament.sql` is
-   applied:
+2. **Migrations.** Every migration up to and including `081-shard-drift-quarantine.sql` is applied (081 is the
+   drift sentinel's quarantine; without it the sentinel cannot quarantine and the fence has nothing to read):
 
    ```sql
    SELECT max(name) FROM schema_migrations;
@@ -128,16 +130,27 @@ CFS_PHYSICAL_FOOTPRINT_READS=true
 CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=<pilot id>,<pilot id>
 CFS_PARTIAL_SHARD_MUTATIONS=true
 CFS_NARROWED_SHARD_WRITES=shadow
+CFS_SHARD_DRIFT_SENTINEL_MS=60000
 ```
 
 Then restart Factory-Server (see [Restarting](#restarting)). If `PROJECTION_DELTA_MODE=deferred` is being turned on
 too, do it as its own change: set it, restart Projection-Producer first and check it is producing, then restart
 Factory-Server.
 
+Check the restart took, as a super-admin, from what the process reports:
+
+- `GET /admin/config/readiness`: the `shard-drift-sentinel` check is `ok`, not WARN.
+- `GET /admin/shard-drift`: `sentinel.enabled` and `sentinel.timerRunning` are `true`, `partialSaves.enabled` is
+  `true` and `partialSaves.narrowing` is `shadow`. After the first interval `sentinel.ticks` is above 0 on at least one
+  process (one tick runs across all of them per interval), and `open` is `0`.
+- After the first scores on a pilot, `partialSaves.counts.saved` moves. See [The partial-save counters](#the-partial-save-counters).
+
 ### Step 4: narrowed writes
 
 After shadow has run through real traffic on the pilots with no `narrowed-write shadow miss` lines in the
-Factory-Server log, set `CFS_NARROWED_SHARD_WRITES=on` and restart Factory-Server.
+Factory-Server log, and `partialSaves.counts.narrowingMisses` still `0` on every process in `GET /admin/shard-drift`
+while `saved` has grown, set `CFS_NARROWED_SHARD_WRITES=on` and restart Factory-Server. After the restart
+`partialSaves.narrowing` reads `on`, and `partialSaves.counts.narrowed` grows with `saved`.
 
 ### Step 5: shard new tournaments
 
@@ -175,6 +188,12 @@ to keep an old value and to miss new ones. To change a setting:
   SELECT tournament_id FROM tournament_shard_drift;
   ```
 
+  With the sentinel on, it checks this for you and quarantines what it finds: `GET /admin/shard-drift` lists the open
+  quarantines (`open`, `quarantines`), and each new one raises a `SHARD DRIFT in tournament …` error line (context
+  `ShardDriftSentinel`) once. See [If drift appears](#if-drift-appears).
+
+- **The partial-save counters**, on `GET /admin/shard-drift` (below).
+
 - **Each pilot.** `shard-tournament.mjs check <tournamentId>` exits 0 and prints `problems none`.
 - **The Factory-Server log**, for these lines:
   - `narrowed-write shadow miss for tournament …`: a row changed that the mutation did not name. Leave narrowing at
@@ -186,6 +205,61 @@ to keep an old value and to miss new ones. To change a setting:
   - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list was not filled in.
 - **Mutation errors and latency** on the pilots, against the same tournaments the day before.
 
+### The partial-save counters
+
+`GET /admin/shard-drift` (super-admin) returns, beside the sentinel's figures, `partialSaves`: the counts of the
+Factory-Server process that answered, since it started.
+
+```json
+{
+  "partialSaves": {
+    "pid": 41234,
+    "scope": "process",
+    "enabled": true,
+    "narrowing": "shadow",
+    "counts": {
+      "partial": 120,
+      "saved": 118,
+      "refused": 2,
+      "failed": 0,
+      "narrowed": 0,
+      "narrowingMisses": 0,
+      "missedRows": 0,
+      "wholeRecord": 14,
+      "unsupported": 3,
+      "fallback": 0,
+      "quarantined": 0
+    }
+  }
+}
+```
+
+**They are per process.** Each Factory-Server process keeps its own counts and loses them on restart; `pid` says
+which process answered. With more than one process, read each (or sum what you read) before drawing conclusions.
+The same figures, counted only for the window, are in a load-profile window's `partialSaves`
+(`src/modules/telemetry/LOAD_WINDOWS.md`).
+
+Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`
+or `quarantined`, and each `partial` once more in `saved`, `refused` or `failed`:
+
+| Count                           | Means                                                                              | Expect                                                           |
+| ------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `partial`                       | loaded only part of the record                                                     | grows with scoring on the pilots                                 |
+| `saved`                         | partial save written                                                               | close to `partial`                                               |
+| `refused`                       | partial save lost a race and wrote nothing; the client retries                     | occasional under concurrent scoring; a steady rise needs the log |
+| `failed`                        | partial save failed for another reason                                             | `0`; any rise needs the log                                      |
+| `narrowed`                      | saves that sent only the rows the mutation named (`CFS_NARROWED_SHARD_WRITES=on`)  | `0` in shadow, grows with `saved` once on                        |
+| `narrowingMisses`, `missedRows` | shadow saves where a row changed that the mutation did not name, and how many rows | `0`; see step 4                                                  |
+| `wholeRecord`                   | the mutation needed the whole record                                               | some, for event and tournament changes                           |
+| `unsupported`                   | a footprint the partial path does not serve                                        | some                                                             |
+| `fallback`                      | the partial read gave up and the whole record was used                             | near `0`                                                         |
+| `quarantined`                   | the tournament is quarantined: loaded and saved whole                              | `0`; anything else means an open quarantine                      |
+
+`fence.partialSavesDowngraded` is the same figure as `quarantined`.
+
+A flag that is on with every count still `0` after scoring on a pilot means the pilots are not reaching the partial
+path: check `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` and that the restart took.
+
 ### How to tell it worked
 
 - `check` on each pilot shows `layout sharded` and `problems none`, and its record grows as it is scored (`record …
@@ -194,6 +268,8 @@ bytes`, `revision` changing).
 - After step 5, a tournament created through TMX appears there too, with `tournaments.data` NULL.
 - With partial mutations on, a score on a pilot writes one draw row: `draw_definitions.updated_at` moves for that draw
   only, and the other draws of the tournament keep theirs.
+- `GET /admin/shard-drift` shows `partialSaves.counts.saved` growing, `failed` and `narrowingMisses` at `0`, and `open`
+  at `0`.
 - Directors see nothing different. TMX and the public views read the same records as before.
 
 ## One tournament: opt in, check, revert
@@ -280,8 +356,28 @@ the new code paths out of every request without moving any data, and the reverts
 
 ### If drift appears
 
+With the sentinel on, partial saves stop on their own: a drifted tournament is **quarantined** as soon as a tick finds
+it, and `GET /admin/shard-drift` lists it with which rows disagree (`detail`) and whether it still drifts
+(`drifting`). While quarantined, its mutations load and save the whole record, as with `CFS_PARTIAL_SHARD_MUTATIONS`
+off. **A quarantined tournament keeps taking writes as whole-record saves; they are never refused** (CA, 2026-12-19).
+Directors see nothing different.
+
+**A quarantine never clears itself.** A whole-record save can make the rows agree again under the drifted value, so
+the drift view can stop finding a tournament whose rows are consistent but not right. Only an operator clears it, after
+the steps below:
+
+```text
+POST /admin/shard-drift/<tournamentId>/clear
+```
+
+The clear is refused (`outcome: "still-drifting"`) while the drift view still finds the tournament. From SQL:
+`SELECT clear_shard_drift_quarantine('<tournamentId>', '<who>');`. `POST /admin/shard-drift/tick` runs a check now,
+even with the timer off.
+
+Then, with or without the sentinel:
+
 1. Stop partial mutations for that tournament: remove it from `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` and restart.
-   Whole-record saves keep working.
+   Whole-record saves keep working. (Quarantined, it is already whole; this keeps it whole after a clear.)
 2. Run `shard-tournament.mjs check <tournamentId> --json` and keep the output.
 3. Try `shard-tournament.mjs revert <tournamentId> --dry-run`. If it verifies, the rows still make one consistent
    record, and a real revert returns it to a document.

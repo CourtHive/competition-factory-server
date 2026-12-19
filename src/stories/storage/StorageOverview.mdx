@@ -153,6 +153,11 @@ The output contains aggregate counts, with no tournament IDs, draw IDs, actor de
 
 ### Sharding roadmap and rollout evidence
 
+To turn sharding on in a deployment, step by step, with what to watch (the drift sentinel and its quarantine,
+<code>GET /admin/shard-drift</code> and its partial-save counters) and how to back out, follow the operator
+runbook. A quarantined tournament keeps taking writes as whole-record saves, never refused, and a quarantine never
+clears itself. [Record sharding: operations runbook](https://github.com/CourtHive/competition-factory-server/blob/main/docs/sharding-operations.md)
+
 CFS 4.21.0 can serve eligible reads from synchronized shards. Since migration 068 a sharded
 tournament's shards are its record. With <code>CFS_PARTIAL_SHARD_MUTATIONS</code> a mutation on such a
 tournament can load only the draws it needs and save only those rows, still under its tournament

@@ -268,7 +268,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard drift sen
     const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
     const partialSave = vi.spyOn(storage, 'saveTournamentFootprint');
     expect(await execute(command([score()]))).toMatchObject({ success: true });
-    expect(partialShardMutationStats()).toMatchObject({ partial: 1, quarantined: 0 });
+    expect(partialShardMutationStats()).toMatchObject({ partial: 1, saved: 1, refused: 0, failed: 0, quarantined: 0 });
     expect(fetch).not.toHaveBeenCalled();
     expect(partialSave).toHaveBeenCalledOnce();
 
@@ -286,7 +286,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('shard drift sen
     fetch.mockClear();
     partialSave.mockClear();
     expect(await execute(command([scoreFor(2)]))).toMatchObject({ success: true });
-    expect(partialShardMutationStats()).toMatchObject({ partial: 0, quarantined: 1 });
+    expect(partialShardMutationStats()).toMatchObject({ partial: 0, saved: 0, quarantined: 1 });
     expect(fetch).toHaveBeenCalledOnce();
     expect(partialSave).not.toHaveBeenCalled();
 

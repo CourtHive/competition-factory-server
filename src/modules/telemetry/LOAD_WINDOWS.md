@@ -41,3 +41,10 @@ budget therefore has to be divided by whoever starts the processes: set `CFS_SHA
 pool to the pool's budget divided by its process count. Deriving it in CFS would need each process to be given its pool
 and that pool's process count (or to read them from the router); the per-class figures here are what a pool budget
 would be sized from, since the router places tournaments in pools by the same lifecycle class.
+
+`partialSaves` reports the partial shard mutation counters (`CFS_PARTIAL_SHARD_MUTATIONS`;
+`src/modules/factory/helpers/executionQueuePartial.ts`) that moved while the window was open: `pid`, `scope`
+(`process`), `enabled`, `narrowing` (the `CFS_NARROWED_SHARD_WRITES` mode) and `counts` (`partial`, `saved`,
+`refused`, `failed`, `narrowed`, `narrowingMisses`, `missedRows`, `wholeRecord`, `unsupported`, `fallback`,
+`quarantined`). The process totals since start are on `GET /admin/shard-drift`; `docs/sharding-operations.md` says
+what each count means and what to expect.

@@ -1,4 +1,5 @@
 import { ConflictException, Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
+import { partialShardMutationSnapshot } from '../factory/helpers/executionQueuePartial';
 import { createHistogram, monitorEventLoopDelay } from 'node:perf_hooks';
 import { measureShardCache } from '../../storage/postgres/shardCacheObservation';
 import { measureLockAcquisitions } from '../../services/tournamentMutex';
@@ -29,6 +30,21 @@ function measurePool(pool: Pool, histogram: Histogram) {
   };
 }
 
+/**
+ * The partial-save counters (executionQueuePartial.ts) moved since the window opened. They are process totals, so the
+ * window keeps the totals it opened with and reports the difference; a reset of the totals inside the window (tests
+ * only) reads as zero, never negative.
+ */
+function measurePartialSaves() {
+  const opened = partialShardMutationSnapshot().counts;
+  return () => {
+    const { pid, scope, enabled, narrowing, counts } = partialShardMutationSnapshot();
+    const delta = { ...counts };
+    for (const key of Object.keys(delta)) delta[key] = Math.max(0, counts[key] - opened[key]);
+    return { pid, scope, enabled, narrowing, counts: delta };
+  };
+}
+
 function openWindow(pool: Pool) {
   const loop = monitorEventLoopDelay({ resolution: 10 });
   const lock = createHistogram();
@@ -36,6 +52,7 @@ function openWindow(pool: Pool) {
   const restoreLock = measureLockAcquisitions((ns) => lock.record(ns || BigInt(1)));
   const restorePool = measurePool(pool, pg);
   const shardCache = measureShardCache(pool);
+  const partialSaves = measurePartialSaves();
   const startedAt = new Date().toISOString();
   loop.enable();
   return {
@@ -45,6 +62,7 @@ function openWindow(pool: Pool) {
     lock,
     pg,
     shardCache,
+    partialSaves,
     close() {
       shardCache.close();
       loop.disable();
@@ -84,6 +102,7 @@ export class LoadWindowService implements OnModuleDestroy {
       postgresPool: summarizeHistogram(w.pg),
       shardCache: w.shardCache.snapshot(),
       shardCacheStats: w.shardCache.stats(),
+      partialSaves: w.partialSaves(),
     };
   }
 

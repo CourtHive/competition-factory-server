@@ -14,6 +14,9 @@ For a sharded tournament, use the Storage Overview to qualify the layout, enable
 and set the worker cache budget. Its roadmap links the design, paired benchmarks and Hecaton trial
 procedure. [Record sharding and rollout](../src/stories/storage/StorageOverview.mdx#storage-layouts-optional-record-sharding)
 
+To turn sharding on in a deployment, opt tournaments in and out, watch them and turn it off again, follow the
+operator runbook: [Record sharding: operations runbook](./sharding-operations.md).
+
 ## Local Setup
 
 ### 1. Install and create the database
@@ -191,7 +194,10 @@ ratio say the budget is too small for the live tournaments that process serves.
 
 A scheduled check of the drift view (`tournament_shard_drift`, migration 071) over the tournaments in the
 `sharded` layout (migration 081; `src/modules/shard-drift/`). A tournament it finds drifted is **quarantined**:
-partial saves stop for it and an alert goes out, once, until an operator clears it.
+partial saves stop for it and an alert goes out, once, until an operator clears it. A quarantined tournament keeps
+taking writes as whole-record saves; they are never refused (CA, 2026-12-19). A quarantine never clears itself. When
+and how to turn it on, and what to do when it fires, is in the
+[operations runbook](./sharding-operations.md#if-drift-appears).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -241,7 +247,12 @@ before the row is marked `alerted_at`; a tick that fails to commit alerts again 
 - `GET /admin/shard-drift`: this process's sentinel counters (ticks, skipped ticks, tournaments
   checked, drift found, quarantined, alerted, failures, last tick), how many partial saves the fence
   turned whole (`fence.partialSavesDowngraded`), the open quarantines with whether each still drifts,
-  and the walk's state.
+  and the walk's state. Beside them, `partialSaves`: this process's partial-save counters (`pid`, whether
+  `CFS_PARTIAL_SHARD_MUTATIONS` is on, the `CFS_NARROWED_SHARD_WRITES` mode, and `counts`: `partial`, `saved`,
+  `refused`, `failed`, `narrowed`, `narrowingMisses`, `missedRows`, `wholeRecord`, `unsupported`, `fallback`,
+  `quarantined`), explained in the
+  [runbook](./sharding-operations.md#the-partial-save-counters). A load-profile window reports the same counts
+  for the window only (`partialSaves`, `src/modules/telemetry/LOAD_WINDOWS.md`).
 - `POST /admin/shard-drift/tick`: one tick now, even with the timer off. Bounded like any tick.
 - `POST /admin/shard-drift/:tournamentId/clear`: clear the quarantine once the rows are repaired.
   Refused with `outcome: "still-drifting"` while the drift view still finds the tournament; the
