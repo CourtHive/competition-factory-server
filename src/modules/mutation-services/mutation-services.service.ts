@@ -1,4 +1,5 @@
 import { DrawIntegrityFindingsService } from '../factory/helpers/drawIntegrityFindings';
+import { MutationMirrorService } from '../tournament-sync/mutation-mirror.service';
 import { CommandReceipts } from 'src/storage/postgres/commandReceipts';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
@@ -44,6 +45,10 @@ export class MutationServicesService {
     // Optional only so specs can build the bag positionally; MutationServicesModule always provides it. Absent, the
     // draw-integrity scan still logs and simply persists nothing.
     @Optional() private readonly drawIntegrityFindings?: DrawIntegrityFindingsService,
+    // Provided only on an INSTANCE_ROLE=local server (TournamentSyncModule). Handed to the command only when it
+    // mirrors (UPSTREAM_SERVER_URL set): the command then writes the mirror's queue row in its own transaction, on
+    // every executionQueue path. Absent, the bag carries undefined: no row, and no transaction a mirror would need.
+    @Optional() private readonly mutationMirror?: MutationMirrorService,
   ) {}
 
   /**
@@ -57,6 +62,7 @@ export class MutationServicesService {
       commandReceipts: this.commandReceipts,
       loadProfile: this.loadProfile,
       drawIntegrityFindings: this.drawIntegrityFindings,
+      mutationMirror: this.mutationMirror?.isEnabled ? this.mutationMirror : undefined,
       ...requestScoped,
     };
   }

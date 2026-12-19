@@ -15,6 +15,13 @@ export class ExecutionQueueDto {
   @ApiPropertyOptional()
   commandUser?: string;
 
+  /**
+   * A venue mutation mirror's forwarded command identity (helpers/mirroredCommand.ts). Accepted only from a provider
+   * key listed in MUTATION_MIRROR_KEY_IDS; the command is then receipted under the original actor and commandId.
+   */
+  @ApiPropertyOptional()
+  mirroredCommand?: { commandId: string; actor: string; fingerprint: string };
+
   @ApiProperty()
   methods: any[] = [];
 
