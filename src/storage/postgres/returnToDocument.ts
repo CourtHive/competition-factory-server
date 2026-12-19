@@ -15,24 +15,7 @@ export async function returnTournamentToDocument(pool: Pool, tournamentId: strin
   const client: PoolClient = await pool.connect();
   try {
     await client.query('BEGIN');
-    const {
-      rows: [row],
-    } = await client.query<{ authoritative: boolean }>(
-      'SELECT data IS NULL AS authoritative FROM tournaments WHERE tournament_id = $1 FOR UPDATE',
-      [tournamentId],
-    );
-    if (!row) throw new Error(`tournament not found: ${tournamentId}`);
-    if (row.authoritative) {
-      const { rows: parts } = await client.query(SHARD_ROWS_SQL, [[tournamentId]]);
-      const record = placeShardRows(tournamentId, parts);
-      if (!record) throw new Error(`tournament ${tournamentId} has no record: its data is NULL and it has no shell`);
-      await client.query("SELECT set_tournament_storage_layout($1, 'document', $2::jsonb)", [
-        tournamentId,
-        JSON.stringify(record),
-      ]);
-    } else {
-      await client.query("SELECT set_tournament_storage_layout($1, 'document')", [tournamentId]);
-    }
+    await returnTournamentToDocumentWithin(client, tournamentId);
     await client.query('COMMIT');
     return 'document';
   } catch (error) {
@@ -41,6 +24,32 @@ export async function returnTournamentToDocument(pool: Pool, tournamentId: strin
   } finally {
     client.release();
   }
+}
+
+/**
+ * The same, inside a transaction the caller owns (the operator script's revert, which verifies the result before it
+ * commits, and its dry run, which rolls back).
+ */
+export async function returnTournamentToDocumentWithin(client: PoolClient, tournamentId: string): Promise<'document'> {
+  const {
+    rows: [row],
+  } = await client.query<{ authoritative: boolean }>(
+    'SELECT data IS NULL AS authoritative FROM tournaments WHERE tournament_id = $1 FOR UPDATE',
+    [tournamentId],
+  );
+  if (!row) throw new Error(`tournament not found: ${tournamentId}`);
+  if (row.authoritative) {
+    const { rows: parts } = await client.query(SHARD_ROWS_SQL, [[tournamentId]]);
+    const record = placeShardRows(tournamentId, parts);
+    if (!record) throw new Error(`tournament ${tournamentId} has no record: its data is NULL and it has no shell`);
+    await client.query("SELECT set_tournament_storage_layout($1, 'document', $2::jsonb)", [
+      tournamentId,
+      JSON.stringify(record),
+    ]);
+  } else {
+    await client.query("SELECT set_tournament_storage_layout($1, 'document')", [tournamentId]);
+  }
+  return 'document';
 }
 
 /** Every tournament in the `sharded` layout, one at a time. Returns how many were returned. */
