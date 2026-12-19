@@ -160,7 +160,12 @@ export async function executionQueue(
           // instead would take the tournament back from that owner (the ownership bounce).
           const claim = await storage?.claimTournaments?.(tournamentIds, { receivedAt });
           if (claim?.refused?.length) return { error: FENCED_BY_NEWER_OWNER, fenced: true, tournamentIds };
-          return runDurableCommand(payload, services?.commandReceipts, async () => {
+          // MUTATION MIRROR (local role only): its queue row is written below, in this command's transaction, so a
+          // command without a commandId runs in one too (receipt-less). With no mirror, nothing changes.
+          const mirror = services?.mutationMirror;
+          const runCommand = (apply: () => Promise<any>) =>
+            runDurableCommand(payload, services?.commandReceipts, apply, { transaction: !!mirror });
+          return runCommand(async () => {
             // LOAD PROFILE (Stage 0 of tournament-affinity sharding): the clock
             // starts after the lock is acquired, so what is measured is the work
             // itself — fetch, mutate, save — and not time spent queueing behind
@@ -338,6 +343,20 @@ export async function executionQueue(
             // What every other copy applies: the stamped methods, without the intentions that wrote nothing here.
             // Set whenever it differs from what the sender sent, so the sender, the broadcast and the mirror agree.
             const applied = innerResult.success ? withoutReportedNoOps(methods, innerResult.results) : undefined;
+
+            // The mirror's row, in the command's transaction: it commits with the record and the receipt, or rolls
+            // back with them. A failed insert fails the command (no savepoint): a mutation this server acknowledged
+            // but could not queue would never reach upstream. An intention that wrote nothing is not mirrored. The
+            // command's own identity travels with the row, so upstream receipts deduplicate a resend.
+            if (mirror && applied?.methods.length)
+              await mirror.enqueue({
+                tournamentIds,
+                methods: structuredClone(applied.methods),
+                commandId: payload?.commandId,
+                commandActor: payload?.commandActor,
+                commandFingerprint: payload?.commandFingerprint,
+              });
+
             const canonicalResult =
               applied && (payload?.serverStamped || applied.dropped)
                 ? {

@@ -1,4 +1,6 @@
-import { MutationMirrorService, MirrorQueueEntry } from './mutation-mirror.service';
+import { MutationMirrorService, MirrorQueueEntry, UNATTRIBUTED_MIRROR_ACTOR } from './mutation-mirror.service';
+import { commandTransaction } from 'src/storage/postgres/commandTransaction';
+import { commandFingerprint } from 'src/storage/postgres/commandReceipts';
 import { RelayConfig } from '../relay/relay.config';
 
 // In-memory queue that simulates the Postgres table
@@ -9,10 +11,6 @@ const mockPool = {
   query: vi.fn(async (sql: string, params?: any[]) => {
     const text = sql.replace(/\s+/g, ' ').trim();
 
-    if (text.includes('CREATE TABLE')) {
-      return { rows: [] };
-    }
-
     if (text.includes('INSERT INTO mutation_mirror_queue')) {
       const entry: MirrorQueueEntry = {
         sequence: nextSeq++,
@@ -20,6 +18,9 @@ const mockPool = {
         methods: JSON.parse(params![1]),
         createdAt: new Date().toISOString(),
         attempts: 0,
+        commandId: params![2],
+        commandActor: params![3],
+        commandFingerprint: params![4],
       };
       queue.push(entry);
       return { rows: [entry] };
@@ -38,8 +39,34 @@ const mockPool = {
         created_at: e.createdAt,
         attempts: e.attempts,
         last_error: e.lastError ?? null,
+        command_id: e.commandId ?? null,
+        command_actor: e.commandActor ?? null,
+        command_fingerprint: e.commandFingerprint ?? null,
       }));
       return { rows };
+    }
+
+    if (text.includes('SET command_id = COALESCE')) {
+      const entry = queue.find((e) => e.sequence === params![0]);
+      if (!entry) return { rows: [] };
+      entry.commandId ??= params![1];
+      entry.commandActor ??= params![2];
+      entry.commandFingerprint ??= params![3];
+      return {
+        rows: [
+          {
+            sequence: entry.sequence,
+            tournament_ids: entry.tournamentIds,
+            methods: entry.methods,
+            created_at: entry.createdAt,
+            attempts: entry.attempts,
+            last_error: entry.lastError ?? null,
+            command_id: entry.commandId,
+            command_actor: entry.commandActor,
+            command_fingerprint: entry.commandFingerprint,
+          },
+        ],
+      };
     }
 
     if (text.includes('DELETE FROM mutation_mirror_queue')) {
@@ -47,7 +74,7 @@ const mockPool = {
       return { rows: [] };
     }
 
-    if (text.includes('UPDATE mutation_mirror_queue')) {
+    if (text.includes('SET attempts = attempts + 1')) {
       const entry = queue.find((e) => e.sequence === params![0]);
       if (entry) {
         entry.attempts += 1;
@@ -101,6 +128,103 @@ describe('MutationMirrorService', () => {
 
       let result: any = await service.depth();
       expect(result).toBe(3);
+    });
+  });
+
+  describe('identity', () => {
+    it('stores the original command identity with the row and forwards it as mirroredCommand', async () => {
+      const bodies: any[] = [];
+      global.fetch = vi.fn().mockImplementation(async (_url, opts) => {
+        bodies.push(JSON.parse(opts.body));
+        return Response.json({ success: true });
+      });
+      await service.enqueue({
+        tournamentIds: ['t1'],
+        methods: [{ method: 'a' }],
+        commandId: 'client-key-0001',
+        commandActor: 'user-1',
+        commandFingerprint: 'f'.repeat(64),
+      });
+
+      expect(queue[0]).toMatchObject({ commandId: 'client-key-0001', commandActor: 'user-1' });
+      await service.drainOnce();
+      expect(bodies[0].mirroredCommand).toEqual({
+        commandId: 'client-key-0001',
+        actor: 'user-1',
+        fingerprint: 'f'.repeat(64),
+      });
+    });
+
+    it('mints a key for a command that had none, stores it, and every resend reuses it', async () => {
+      const bodies: any[] = [];
+      global.fetch = vi
+        .fn()
+        .mockImplementationOnce(async (_url, opts) => {
+          bodies.push(JSON.parse(opts.body));
+          throw new Error('socket hang up');
+        })
+        .mockImplementationOnce(async (_url, opts) => {
+          bodies.push(JSON.parse(opts.body));
+          return Response.json({ success: true });
+        });
+      const methods = [{ method: 'a' }];
+      await service.enqueue({ tournamentIds: ['t1'], methods });
+
+      const minted = queue[0].commandId;
+      expect(minted).toMatch(/^mirror-[0-9a-f-]{36}$/);
+      expect(queue[0].commandActor).toBe(UNATTRIBUTED_MIRROR_ACTOR);
+      expect(queue[0].commandFingerprint).toBe(commandFingerprint({ tournamentIds: ['t1'], methods }));
+
+      await service.drainOnce();
+      await service.drainOnce();
+      expect(bodies.map((body) => body.mirroredCommand.commandId)).toEqual([minted, minted]);
+    });
+
+    it('gives a row queued before 083 an identity once, before its first post, and reuses it', async () => {
+      const bodies: any[] = [];
+      global.fetch = vi
+        .fn()
+        .mockImplementationOnce(async (_url, opts) => {
+          bodies.push(JSON.parse(opts.body));
+          throw new Error('socket hang up');
+        })
+        .mockImplementationOnce(async (_url, opts) => {
+          bodies.push(JSON.parse(opts.body));
+          return Response.json({ success: true });
+        });
+      queue.push({
+        sequence: nextSeq++,
+        tournamentIds: ['t1'],
+        methods: [{ method: 'a' }],
+        createdAt: '',
+        attempts: 0,
+      });
+
+      await service.drainOnce();
+      expect(queue[0].commandId).toMatch(/^mirror-/);
+      await service.drainOnce();
+      expect(bodies[0].mirroredCommand.commandId).toBe(bodies[1].mirroredCommand.commandId);
+      expect(await service.depth()).toBe(0);
+    });
+
+    it('writes on the command connection when called inside a command transaction', async () => {
+      const client = { query: vi.fn().mockResolvedValue({ rows: [] }) };
+      await commandTransaction.run({ pool: mockPool as any, client: client as any, afterCommit: [] }, () =>
+        service.enqueue({ tournamentIds: ['t1'], methods: [{ method: 'a' }] }),
+      );
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO mutation_mirror_queue'),
+        expect.any(Array),
+      );
+      expect(queue).toHaveLength(0);
+    });
+
+    it('is enabled only with a pool and an upstream URL', () => {
+      expect(service.isEnabled).toBe(true);
+      delete process.env.UPSTREAM_SERVER_URL;
+      expect(new MutationMirrorService(new RelayConfig(), mockPool as any).isEnabled).toBe(false);
+      process.env.UPSTREAM_SERVER_URL = 'https://cloud.example.test';
+      expect(new MutationMirrorService(new RelayConfig()).isEnabled).toBe(false);
     });
   });
 
