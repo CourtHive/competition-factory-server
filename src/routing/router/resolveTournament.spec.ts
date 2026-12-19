@@ -61,6 +61,8 @@ describe('resolveTournament', () => {
       ['/admin/tournaments/T-1/registrations/R-9/accept', 'T-1'],
       ['/admin/projection/rebuild/T-1', 'T-1'],
       ['/admin/rankings-webhook/republish/T-1', 'T-1'],
+      ['/admin/load-profile/profile/T-1', 'T-1'],
+      ['/admin/load-profile/profile/T-1/regenerate', 'T-1'],
       ['/factory/tournamentinfo/with%20space', 'with space'],
     ])('%s -> %s', (url, tournamentId) => {
       expect(resolve(url)).toEqual({ kind: 'route', tournamentId, tournamentIds: [tournamentId] });
