@@ -44,16 +44,44 @@ export interface PartialFetch {
   basis: FootprintSaveBasis;
 }
 
+/**
+ * This process's counts since it started. Each mutation that reaches the partial path (flag on, one tournament with a
+ * physical reader) lands in exactly one of `partial`, `wholeRecord`, `unsupported`, `fallback` or `quarantined`; each
+ * `partial` read is then saved as exactly one of `saved`, `refused` or `failed`. `narrowed`: saves that sent only the
+ * rows the notices named. `narrowingMisses`: saves with at least one shadow miss; `missedRows`: the rows among them.
+ */
 const stats = {
   partial: 0,
+  saved: 0,
+  refused: 0,
+  failed: 0,
+  narrowed: 0,
+  narrowingMisses: 0,
+  missedRows: 0,
   wholeRecord: 0,
   unsupported: 0,
   fallback: 0,
   quarantined: 0,
 };
 
-export function partialShardMutationStats() {
+export type PartialShardMutationCounts = typeof stats;
+
+export function partialShardMutationStats(): PartialShardMutationCounts {
   return { ...stats };
+}
+
+/**
+ * The operator's view of the counts (GET /admin/shard-drift, the load window): per process, so `pid` says which one,
+ * with the settings that decide whether they can move at all.
+ */
+export function partialShardMutationSnapshot(env: Record<string, string | undefined> = process.env) {
+  return {
+    pid: process.pid,
+    scope: 'process' as const,
+    enabled: partialShardMutationsEnabled(env),
+    narrowing: narrowedShardWrites(env),
+    counts: partialShardMutationStats(),
+  };
 }
 
 export function resetPartialShardMutationStats() {
@@ -178,7 +206,9 @@ async function quarantined(storage: Pick<ITournamentStorage, 'shardDriftQuaranti
 }
 
 /**
- * Test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
+ * Counts every partial save's outcome (`saved`, `refused`, `failed`, narrowing and misses) in `stats`, always.
+ *
+ * Evidence, test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
  * `refused` or `failed`, then the tournamentId), and one per mutation that took the whole-record path instead and
  * why (`whole`, `unsupported` or `fallback`, the tournamentId, the methods, the reason), so a whole-stack run can show
  * that partial mutations happened, none was refused, and what kept the rest whole: a green run proves nothing if every
@@ -191,6 +221,12 @@ export function recordPartialSaveEvidence(
 ) {
   const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
   const written = saved.written;
+  stats[outcome] += 1;
+  if (written?.mode === 'narrowed') stats.narrowed += 1;
+  if (written?.misses?.length) {
+    stats.narrowingMisses += 1;
+    stats.missedRows += written.misses.length;
+  }
   const detail = written
     ? ` ${written.mode} shell=${written.sent.shell ? 1 : 0} draws=${written.sent.draws}` +
       ` participants=${Number(written.sent.participants)} changed=${Number(written.changed.shell) + written.changed.drawIds.length + Number(written.changed.participants)}`
