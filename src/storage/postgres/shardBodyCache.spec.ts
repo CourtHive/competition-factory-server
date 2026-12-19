@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  shardCacheWritePathEnabled,
   configuredShardBodyCache,
   DEFAULT_SHARD_CACHE_BYTES,
   drawBodyKey,
@@ -296,5 +297,34 @@ describe('counters and gauges', () => {
     expect(snapshot.shell?.bytes).toBe(Buffer.byteLength(doc, 'utf8'));
     snapshot.release();
     expect(cache.counters().get('live')).not.toBe(cache.counters().get('live'));
+  });
+});
+
+describe('CFS_SHARD_CACHE_WRITE_PATH', () => {
+  it('is on only for exactly `true`; unset or blank is off, and anything else warns and is off', () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    expect(shardCacheWritePathEnabled('true')).toBe(true);
+    expect(shardCacheWritePathEnabled(' true ')).toBe(true);
+    for (const off of [undefined, '', '  ']) expect(shardCacheWritePathEnabled(off)).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+    for (const refused of ['TRUE', '1', 'yes', 'on']) expect(shardCacheWritePathEnabled(refused)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(4);
+    warn.mockRestore();
+  });
+
+  it('starts every write-path counter at zero and hands out copies', () => {
+    const cache = new ShardBodyCache(1024);
+    const counters = cache.writePathCounters();
+    expect(counters).toEqual({
+      reads: 0,
+      hits: 0,
+      misses: 0,
+      reusedBytes: 0,
+      transferredBytes: 0,
+      retained: 0,
+      skippedChanged: 0,
+    });
+    counters.hits = 5;
+    expect(cache.writePathCounters().hits).toBe(0);
   });
 });

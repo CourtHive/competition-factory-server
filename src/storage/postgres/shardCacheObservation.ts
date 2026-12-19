@@ -3,11 +3,13 @@ import { summarizeHistogram } from '../../modules/telemetry/histogramSummary';
 import { createHistogram } from 'node:perf_hooks';
 import type { Pool } from 'pg';
 import {
+  emptyWritePathCounters,
   emptyShardCacheCounters,
   SHARD_EVICTION_CAUSES,
   type ShardBodyCache,
   type ShardCacheClassCounters,
   type ShardCacheGauges,
+  type ShardCacheWritePathCounters,
 } from './shardBodyCache';
 
 interface PartCounts {
@@ -141,7 +143,11 @@ export function measureShardCache(pool: Pool) {
   };
   // Counters are cumulative on each cache; a window reports the change since it opened.
   const baseline = new Map<ShardBodyCache, Map<LifecycleClass, ShardCacheClassCounters>>();
-  for (const cache of caches.get(pool) ?? []) baseline.set(cache, cache.counters());
+  const writeBaseline = new Map<ShardBodyCache, ShardCacheWritePathCounters>();
+  for (const cache of caches.get(pool) ?? []) {
+    baseline.set(cache, cache.counters());
+    writeBaseline.set(cache, cache.writePathCounters());
+  }
   windows.set(pool, observe);
   return {
     /** Parts reused and transferred: the window's original, stable shape. */
@@ -162,7 +168,12 @@ export function measureShardCache(pool: Pool) {
         tournaments: 0,
       };
       const held = new Map<LifecycleClass, { entries: number; bytes: number }>();
+      const writePath = emptyWritePathCounters();
       for (const cache of caches.get(pool) ?? []) {
+        const writeNow = cache.writePathCounters();
+        const writeBefore = writeBaseline.get(cache) ?? emptyWritePathCounters();
+        for (const key of Object.keys(writePath) as (keyof ShardCacheWritePathCounters)[])
+          writePath[key] += writeNow[key] - writeBefore[key];
         const now = cache.gauges();
         gauges.caches++;
         for (const key of ['budgetBytes', 'retainedBytes', 'pinnedBytes', 'entries', 'tournaments'] as const)
@@ -194,6 +205,9 @@ export function measureShardCache(pool: Pool) {
       return {
         ...gauges,
         ...report(total, totalCounters, heldTotal),
+        // Mutations' locked fetches (CFS_SHARD_CACHE_WRITE_PATH), apart from the read figures above. The bodies they
+        // keep after commit are counted in `fills` as well, as every body the cache takes is.
+        writePath: { ...writePath, hitRatio: ratio(writePath.hits, writePath.hits + writePath.misses) },
         byClass: Object.fromEntries(
           [...classes]
             .sort()

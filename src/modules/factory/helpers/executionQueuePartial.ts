@@ -187,6 +187,8 @@ export async function fetchPartialForMutation({
       drawLocations: result.drawLocations,
       eventIds: (tournamentRecord.events ?? []).map((event: any) => event.eventId),
       loadedFootprint: result.loadedFootprint,
+      // CFS_SHARD_CACHE_WRITE_PATH: the save keeps these in the shard cache once the command commits
+      ...(result.retainAfterSave && { retainAfterSave: result.retainAfterSave }),
     },
   };
 }

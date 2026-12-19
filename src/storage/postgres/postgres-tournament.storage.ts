@@ -1,5 +1,5 @@
+import { configuredShardBodyCache, shardCacheWritePathEnabled } from './shardBodyCache';
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { configuredShardBodyCache } from './shardBodyCache';
 import { registerShardBodyCache } from './shardCacheObservation';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { readTournamentRows } from './tournamentRows';
@@ -115,12 +115,15 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   private physicalReaderCache: ReturnType<typeof configuredShardBodyCache>;
   // The one worker-local shard cache every physical reader of this adapter shares, if any.
   private shardCache: ReturnType<typeof configuredShardBodyCache>;
+  // CFS_SHARD_CACHE_WRITE_PATH: a mutation's locked fetch may reuse validated bodies from shardCache.
+  private shardCacheWritePath = false;
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {
     if (process.env.CFS_PHYSICAL_FOOTPRINT_READS !== 'true') return;
     const cache = configuredShardBodyCache();
     if (cache) registerShardBodyCache(pool, cache);
     this.shardCache = cache;
+    this.shardCacheWritePath = !!cache && shardCacheWritePathEnabled();
     for (const value of (process.env.CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS ?? '').split(',')) {
       const tournamentId = value.trim();
       if (!tournamentId) continue;
@@ -138,9 +141,11 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   private physicalReader(tournamentId: string, cache: ReturnType<typeof configuredShardBodyCache>) {
     const reader: PhysicalFootprintReader = async (request) => {
       const bound = { ...request, tournamentId };
-      const read = cache
-        ? await readPhysicalFootprint(this.pool, bound, cache)
-        : await readPhysicalFootprint(this.pool, bound);
+      const read = !cache
+        ? await readPhysicalFootprint(this.pool, bound)
+        : this.shardCacheWritePath
+          ? await readPhysicalFootprint(this.pool, bound, cache, { writePath: true })
+          : await readPhysicalFootprint(this.pool, bound, cache);
       if (read.kind === 'partial') markRecordRevision(read.tournamentRecord, tournamentId, read.parentRevision);
       return read;
     };
@@ -402,6 +407,13 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       draws: row.changed?.draws ?? [],
       participants: !!row.changed?.participants,
     };
+    // SHARD CACHE WRITE PATH: the bodies the read transferred, kept once this command commits (immediately when it has
+    // no transaction: this statement has committed), except the rows this save changed.
+    const retain = basis.retainAfterSave;
+    if (retain)
+      await afterCommandCommit(async () =>
+        retain.retain({ shell: changed.shell, drawIds: changed.draws, participants: changed.participants }),
+      );
     const misses = narrowing === 'shadow' && scope ? narrowingMisses(scope, changed) : undefined;
     if (misses?.length)
       this.logger.error(`narrowed-write shadow miss for tournament ${key}: ${misses.join(', ')} changed but not named`);

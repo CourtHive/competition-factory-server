@@ -25,7 +25,8 @@ export interface PhysicalFootprintRequest {
   drawEventIds?: Readonly<Record<string, string>>;
   /**
    * For a read a mutation will save back (`saveTournamentFootprint`): only a tournament whose shards are its record
-   * (068: `data` NULL) is read, and never from the shared body cache. Anything else falls back.
+   * (068: `data` NULL) is read. Never from the shared body cache, unless CFS_SHARD_CACHE_WRITE_PATH is on, and then
+   * only bodies validated in the same statement and never kept until the save commits. Anything else falls back.
    */
   authoritative?: boolean;
 }
@@ -47,8 +48,18 @@ export type PhysicalFootprintRead =
       previousServerUpdatedAt: string;
       /** By drawId: the row each loaded draw came from, where a partial save writes it back. */
       drawLocations: Record<string, DrawLocation>;
+      /** A write-path read through the shard cache only: what it transferred, kept once its save commits. */
+      retainAfterSave?: ShardBodiesAfterSave;
     }
   | { kind: 'fallback'; reason: 'unsupported-footprint' | 'missing-shards-or-layout' | 'invalid-shards' };
+
+/**
+ * The bodies a write-path read (CFS_SHARD_CACHE_WRITE_PATH) took from PostgreSQL, each a committed row version. The
+ * save that follows hands over what it changed once the command has committed; the rest are kept in the shard cache.
+ */
+export interface ShardBodiesAfterSave {
+  retain(changed: { shell: boolean; drawIds: readonly string[]; participants: boolean }): void;
+}
 
 /** What a partial save needs from the read it follows: taken at the read, before the mutation changes the record. */
 export interface FootprintSaveBasis {
@@ -57,6 +68,8 @@ export interface FootprintSaveBasis {
   /** The shell's events as read, in order: a draw row is keyed by its event's position. */
   eventIds: string[];
   loadedFootprint: Footprint;
+  /** From the read (`retainAfterSave`): kept in the shard cache after a written save commits. */
+  retainAfterSave?: ShardBodiesAfterSave;
 }
 
 export interface FootprintSaveResult {

@@ -25,6 +25,10 @@ per process in production; `caches` says how many). The window's figures are:
   `evictions` / `evictedBytes` by cause: `budget` (the LRU made room for a fill), `revision` (a newer revision of the
   same row replaced it) and `explicit` (this process deleted the tournament). These are the change since the window
   opened.
+- `writePath`: mutations' locked fetches through the cache (`CFS_SHARD_CACHE_WRITE_PATH`; docs/storage-configuration.md,
+  "The write path"), never counted in the read figures above: `reads`, `hits`, `misses`, `hitRatio`, `reusedBytes`,
+  `transferredBytes`, `retained` (bodies kept once the command committed) and `skippedChanged` (not kept: the save
+  changed that row). Change since the window opened, summed over the pool's caches; not split by class.
 
 Beside them are the gauges at the moment of the read: `budgetBytes`, `retainedBytes` (everything charged to the budget,
 including extra snapshot leases), `pinnedBytes` (held by in-flight reads, not evictable), `entries`, `tournaments`,
