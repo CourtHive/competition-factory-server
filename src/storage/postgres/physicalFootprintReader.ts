@@ -1,4 +1,5 @@
 import type { PhysicalFootprintRead, PhysicalFootprintRequest } from '../interfaces/tournament-storage.interface';
+import { classifyTournament, type LifecycleClass } from '../../modules/telemetry/lifecycleClass';
 import type { DrawDefinition, Participant, Tournament } from 'competition-factory';
 import { ACTIVE_SHARD_CACHE_REVISIONS_SQL } from './shardCacheRevisionGuard';
 import { ACTIVE_SHARD_SYNC_SQL } from './physicalFootprintTrigger';
@@ -319,6 +320,10 @@ async function conditionalRead(
   const pending: { location: ShardBodyLocation; token: string; text: string }[] = [];
   const hits = { shell: 0, draw: 0, roster: 0 },
     loaded = { shell: 0, draw: 0, roster: 0 };
+  // Only while a measurement window is open: the bodies' byte sizes, counted after the timer stops.
+  const observe = shardCacheReadObserver(pool);
+  const loadedTexts: string[] = [];
+  let reusedBytes = 0;
   function decode<T>(
     text: string | null,
     token: string | null,
@@ -329,19 +334,24 @@ async function conditionalRead(
       if (!handle || handle.token !== token)
         throw new Error('Physical shard hit without its validated snapshot handle');
       hits[location.kind]++;
+      reusedBytes += handle.bytes;
       return handle.parse<T>();
     }
     loaded[location.kind]++;
+    if (observe) loadedTexts.push(text);
     if (token !== null) pending.push({ location, token, text });
     return JSON.parse(text);
   }
 
   let result: PhysicalFootprintRead;
-  const observe = shardCacheReadObserver(pool);
+  let lifecycle: LifecycleClass;
+  const started = observe ? process.hrtime.bigint() : undefined;
   try {
     const row = await selectConditionalRow(pool, request, scope, snapshot);
     if (!row) return { kind: 'fallback', reason: 'missing-shards-or-layout' };
     const shell = decode<Tournament>(row.shell_body, row.shell_token, { kind: 'shell' }, snapshot.shell);
+    // From the shell's dates, as the load profile and the router classify: no extra read.
+    lifecycle = classifyTournament(shell);
     const draws = row.draws.map((d) => {
       const location: ShardBodyLocation = {
         kind: 'draw',
@@ -377,9 +387,13 @@ async function conditionalRead(
     snapshot.release();
   }
   if (result.kind === 'partial') {
+    const elapsedNs = started === undefined ? undefined : process.hrtime.bigint() - started;
     // Keep the original row text. The assembled shell now also points at other rows.
-    for (const { location, token, text } of pending) cache.put(tournamentId, location, token, text);
-    observe?.(hits, loaded);
+    for (const { location, token, text } of pending) cache.put(tournamentId, location, token, text, lifecycle);
+    if (observe && elapsedNs !== undefined) {
+      const transferredBytes = loadedTexts.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0);
+      observe(hits, loaded, { lifecycle, elapsedNs, reusedBytes, transferredBytes });
+    }
   }
   return result;
 }

@@ -208,3 +208,76 @@ it('does not retroactively supply hints to concurrent misses or retain duplicate
     expect(cache.retainedBytes).toBe(weight('t', shell));
   }
 });
+
+describe('counters and gauges', () => {
+  const counted = (cache: ShardBodyCache, lifecycle: string) => cache.counters().get(lifecycle as never);
+
+  it('evicts under budget pressure least-recently-used first and counts it against the evicted class', () => {
+    const one = weight('a', shell);
+    const cache = new ShardBodyCache(2 * one);
+    cache.put('a', shell, '1', doc, 'archive');
+    cache.put('b', shell, '1', doc, 'live');
+    expect(cache.gauges()).toMatchObject({ entries: 2, tournaments: 2, retainedBytes: 2 * one, pinnedBytes: 0 });
+    cache.put('c', shell, '1', doc, 'live');
+    expect(version(cache, 'a')).toBeUndefined();
+    expect(version(cache, 'b')).toBe('1');
+    expect(counted(cache, 'archive')).toMatchObject({
+      fills: 1,
+      fillBytes: one,
+      evictions: { budget: 1, revision: 0, explicit: 0 },
+      evictedBytes: { budget: one, revision: 0, explicit: 0 },
+    });
+    expect(counted(cache, 'live')).toMatchObject({ fills: 2, fillBytes: 2 * one, evictions: { budget: 0 } });
+    expect(cache.gauges()).toEqual({
+      budgetBytes: 2 * one,
+      retainedBytes: 2 * one,
+      pinnedBytes: 0,
+      entries: 2,
+      tournaments: 2,
+      byClass: { live: { entries: 2, bytes: 2 * one } },
+    });
+  });
+
+  it('counts a newer revision of the same row as a revision eviction and an identical fill as nothing', () => {
+    const cache = new ShardBodyCache(100_000);
+    cache.put('t', draw(0, 0), '1', doc, 'live');
+    const bytes = cache.retainedBytes;
+    cache.put('t', draw(0, 0), '1', doc, 'live');
+    expect(counted(cache, 'live')).toMatchObject({ fills: 1, evictions: { revision: 0 } });
+    cache.put('t', draw(0, 0), '2', doc, 'live');
+    expect(counted(cache, 'live')).toMatchObject({
+      fills: 2,
+      evictions: { budget: 0, revision: 1, explicit: 0 },
+      evictedBytes: { revision: bytes },
+    });
+    expect(cache.gauges().entries).toBe(1);
+  });
+
+  it('drops a deleted tournament explicitly, keeping a pinned body for its reader until release', () => {
+    const cache = new ShardBodyCache(100_000);
+    for (const where of [shell, draw(0, 0), roster]) cache.put('t', where, '1', doc, 'construction');
+    cache.put('other', shell, '1', doc, 'live');
+    const held = fresh(cache, 't');
+    cache.evictTournament('t');
+    cache.evictTournament('absent');
+    expect(counted(cache, 'construction')?.evictions).toEqual({ budget: 0, revision: 0, explicit: 3 });
+    expect(cache.gauges()).toMatchObject({ entries: 1, tournaments: 1, byClass: { live: { entries: 1 } } });
+    expect(held.shell?.parse<Document>()).toEqual(JSON.parse(doc));
+    expect(cache.gauges().pinnedBytes).toBeGreaterThan(0);
+    held.release();
+    expect(cache.gauges().pinnedBytes).toBe(0);
+    expect(cache.retainedBytes).toBe(weight('other', shell));
+  });
+
+  it('counts refused fills, defaults the class to unknown and reports each hit body size on its handle', () => {
+    const cache = new ShardBodyCache(1200);
+    cache.put('t', shell, '1', 'x'.repeat(2000), 'live');
+    expect(counted(cache, 'live')).toMatchObject({ fills: 0, rejected: 1 });
+    cache.put('t', shell, '1', doc);
+    expect(counted(cache, 'unknown')).toMatchObject({ fills: 1 });
+    const snapshot = fresh(cache);
+    expect(snapshot.shell?.bytes).toBe(Buffer.byteLength(doc, 'utf8'));
+    snapshot.release();
+    expect(cache.counters().get('live')).not.toBe(cache.counters().get('live'));
+  });
+});

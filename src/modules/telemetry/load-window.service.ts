@@ -3,22 +3,11 @@ import { createHistogram, monitorEventLoopDelay } from 'node:perf_hooks';
 import { measureShardCache } from '../../storage/postgres/shardCacheObservation';
 import { measureLockAcquisitions } from '../../services/tournamentMutex';
 import { PG_POOL } from '../../storage/postgres/postgres.config';
+import { summarizeHistogram } from './histogramSummary';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 
 type Histogram = ReturnType<typeof createHistogram>;
-
-function summarize(histogram: Pick<Histogram, 'count' | 'percentile' | 'max'>) {
-  const ms = (n: number) => n / 1e6;
-  const { count } = histogram;
-  return {
-    count,
-    p50: count ? ms(histogram.percentile(50)) : null,
-    p99: count ? ms(histogram.percentile(99)) : null,
-    max: count ? ms(histogram.max) : null,
-  };
-}
-
 // pg.Pool.query also uses this callback overload to acquire its client. Restore the
 // instance's original method on close, so ordinary traffic pays no observer dispatch.
 function measurePool(pool: Pool, histogram: Histogram) {
@@ -90,10 +79,11 @@ export class LoadWindowService implements OnModuleDestroy {
       endedAt,
       unit: 'ms',
       resolutionMs: 10,
-      eventLoop: summarize(w.loop),
-      tournamentLock: summarize(w.lock),
-      postgresPool: summarize(w.pg),
+      eventLoop: summarizeHistogram(w.loop),
+      tournamentLock: summarizeHistogram(w.lock),
+      postgresPool: summarizeHistogram(w.pg),
       shardCache: w.shardCache.snapshot(),
+      shardCacheStats: w.shardCache.stats(),
     };
   }
 

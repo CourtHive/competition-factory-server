@@ -1,5 +1,6 @@
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
 import { configuredShardBodyCache } from './shardBodyCache';
+import { registerShardBodyCache } from './shardCacheObservation';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { readTournamentRows } from './tournamentRows';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
@@ -108,10 +109,14 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
   private physicalReadersForAll = false;
   private physicalReaderCache: ReturnType<typeof configuredShardBodyCache>;
+  // The one worker-local shard cache every physical reader of this adapter shares, if any.
+  private shardCache: ReturnType<typeof configuredShardBodyCache>;
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {
     if (process.env.CFS_PHYSICAL_FOOTPRINT_READS !== 'true') return;
     const cache = configuredShardBodyCache();
+    if (cache) registerShardBodyCache(pool, cache);
+    this.shardCache = cache;
     for (const value of (process.env.CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS ?? '').split(',')) {
       const tournamentId = value.trim();
       if (!tournamentId) continue;
@@ -533,6 +538,9 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       `DELETE FROM tournaments WHERE tournament_id = ANY($1)${footprintLocality ? ' RETURNING tournament_id' : ''}`,
       [tournamentIds],
     );
+    // Revision validation already keeps a deleted tournament's bodies from being served; this frees their bytes now
+    // instead of leaving them to age out of the LRU. A rolled-back delete only costs the next read a cold load.
+    for (const tournamentId of tournamentIds) if (tournamentId) this.shardCache?.evictTournament(tournamentId);
 
     if (footprintLocality && result.rowCount) {
       const committed = async () => {
