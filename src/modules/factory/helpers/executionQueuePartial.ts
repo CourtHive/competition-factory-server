@@ -1,5 +1,6 @@
 import { tools } from 'competition-factory';
 import { appendFileSync } from 'node:fs';
+import { Logger } from '@nestjs/common';
 
 import type {
   FootprintNarrowing,
@@ -25,6 +26,13 @@ import type {
  * draws: the projection hydrates matchUps with participants, and a save that names any participant writes the row. The
  * engine is told what was loaded (`loadedFootprint`), so a method that reaches beyond it is refused rather than run
  * against missing data.
+ *
+ * DRIFT FENCE (migration 081, src/modules/shard-drift): a tournament the drift sentinel has quarantined is never read or
+ * saved partly; it loads and saves the whole record, which is what every tournament does with this flag off. Its rows
+ * disagree with each other or with its document, and a partial save writes rows back to the places a partial read found
+ * them, on top of that disagreement. The whole-record path is the one production runs without the flag, so the fence
+ * never makes a tournament less writable than the flag being off. A lookup that fails counts as quarantined. The check
+ * is made inside the tournament lock, before the read: a mutation that starts after the quarantine commits is whole.
  */
 
 type Footprint = PhysicalFootprintRequest['footprint'];
@@ -41,6 +49,7 @@ const stats = {
   wholeRecord: 0,
   unsupported: 0,
   fallback: 0,
+  quarantined: 0,
 };
 
 export function partialShardMutationStats() {
@@ -99,7 +108,7 @@ export async function fetchPartialForMutation({
 }: {
   methods: any[];
   tournamentIds: string[];
-  storage: Pick<ITournamentStorage, 'readerForTournament'>;
+  storage: Pick<ITournamentStorage, 'readerForTournament' | 'shardDriftQuarantined'>;
 }): Promise<PartialFetch | undefined> {
   if (!partialShardMutationsEnabled() || tournamentIds.length !== 1 || !methods?.length) return undefined;
   const [tournamentId] = tournamentIds;
@@ -107,6 +116,11 @@ export async function fetchPartialForMutation({
   if (!read) return undefined;
 
   const names = methods.map(({ method }) => method).join(',');
+  if (await quarantined(storage, tournamentId)) {
+    stats.quarantined += 1;
+    writeEvidence(`quarantined ${tournamentId} ${names}`);
+    return undefined;
+  }
   let footprint: Footprint;
   try {
     footprint = tools.getMutationFootprint({ methods });
@@ -147,6 +161,20 @@ export async function fetchPartialForMutation({
       loadedFootprint: result.loadedFootprint,
     },
   };
+}
+
+/** The drift fence: true when the tournament is quarantined, or when that cannot be told. */
+async function quarantined(storage: Pick<ITournamentStorage, 'shardDriftQuarantined'>, tournamentId: string) {
+  if (!storage.shardDriftQuarantined) return false;
+  try {
+    return await storage.shardDriftQuarantined(tournamentId);
+  } catch (error: any) {
+    Logger.warn(
+      `shard drift quarantine lookup failed for tournament ${tournamentId}; taking the whole-record path: ${error?.message}`,
+      'ShardDriftFence',
+    );
+    return true;
+  }
 }
 
 /**

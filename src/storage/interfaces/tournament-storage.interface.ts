@@ -117,6 +117,11 @@ export interface ITournamentStorage {
   /** Present only for an opted-in tournament. A fallback result requires a whole-record read. */
   readerForTournament?(tournamentId: string): PhysicalFootprintReader | undefined;
   /**
+   * Whether the drift sentinel has quarantined this tournament (migration 081): an open row in
+   * `shard_drift_quarantine`. While it has, a mutation takes the whole-record path instead of a partial save.
+   */
+  shardDriftQuarantined?(tournamentId: string): Promise<boolean>;
+  /**
    * Take ownership of these tournaments BEFORE reading them for a write (CFS_OWNER_EPOCH_GRANTS; a no-op when grants
    * are off). A write committed by another process after the claim is fenced; one committed before it is in the read.
    * Called inside the tournament lock and outside any command transaction.
