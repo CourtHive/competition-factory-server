@@ -1,6 +1,8 @@
 import { Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { Pool } from 'pg';
 
+import { RECOMMENDATION, RecommendationKind } from './tournamentProfile';
+import { TournamentProfileService } from './tournament-profile.service';
 import { RolesGuard } from '../account/auth/guards/role.guard';
 import { Roles } from '../account/auth/decorators/roles.decorator';
 import { LoadWindowService } from './load-window.service';
@@ -22,6 +24,9 @@ import { SUPER_ADMIN } from 'src/common/constants/roles';
  *   - Are the lifecycle dates on real records trustworthy enough to route on?
  *     (`/classes` — an `archive` row carrying live mutation traffic is the
  *     contradiction that would misroute a live event.)
+ *
+ * And over `tournament_profile` (migration 082, program item 3.1): a tournament's profile and the list of placement
+ * recommendations (`/profile/:tournamentId`, `/recommendations`).
  */
 @Controller('admin/load-profile')
 @UseGuards(RolesGuard)
@@ -31,6 +36,7 @@ export class AdminLoadProfileController {
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly loadProfile: LoadProfileService,
     private readonly windows: LoadWindowService,
+    private readonly profiles: TournamentProfileService,
   ) {}
 
   @Post('window')
@@ -56,7 +62,45 @@ export class AdminLoadProfileController {
   /** Buffer + flush health. Inspectable without a restart, per A4. */
   @Get('status')
   status() {
-    return { success: true, ...this.loadProfile.getStatus() };
+    return { success: true, ...this.loadProfile.getStatus(), profileBuilder: this.profiles.getStatus() };
+  }
+
+  /**
+   * Tournaments whose profile (program item 3.1, migration 082) recommends a placement or warns that they are
+   * lock-bound, heaviest first, with any override already written. READ-ONLY: approving a recommendation is writing
+   * the placement override row (src/scripts/routing/placement.mjs); nothing here applies one.
+   */
+  @Get('recommendations')
+  async recommendations(@Query('kind') kind?: string, @Query('limit') limit?: string) {
+    const kinds: string[] = [RECOMMENDATION.PREMIUM, RECOMMENDATION.LOCK_BOUND];
+    if (kind && !kinds.includes(kind)) return { success: false, error: `kind is one of ${kinds.join(', ')}` };
+    const rows = await this.profiles.recommendations({
+      kind: kind as RecommendationKind | undefined,
+      limit: clamp(Number(limit) || 50, 1, 500),
+    });
+    return { success: true, enabled: this.profiles.isEnabled, recommendations: rows };
+  }
+
+  /**
+   * A tournament's stored profile. `compute=true` builds one now from the stored record and the rollup and returns it
+   * without storing it (works with the builder off; it reads the whole record, so it is an operator's read).
+   */
+  @Get('profile/:tournamentId')
+  async profile(@Param('tournamentId') tournamentId: string, @Query('compute') compute?: string) {
+    if (compute === 'true') {
+      const { profile, error } = await this.profiles.regenerate(tournamentId, ['manual'], { save: false });
+      return profile ? { success: true, stored: false, profile } : { success: false, error };
+    }
+    const row = await this.profiles.read(tournamentId);
+    return row ? { success: true, stored: true, ...row } : { success: false, error: 'No profile stored' };
+  }
+
+  /** Rebuild and store a tournament's profile now. Refused while LOAD_PROFILE_BUILDER_ENABLED is off. */
+  @Post('profile/:tournamentId/regenerate')
+  async regenerateProfile(@Param('tournamentId') tournamentId: string) {
+    if (!this.profiles.isEnabled) return { success: false, error: 'LOAD_PROFILE_BUILDER_ENABLED is off' };
+    const { profile, error } = await this.profiles.regenerate(tournamentId, ['manual']);
+    return profile && !error ? { success: true, profile } : { success: false, error };
   }
 
   /**

@@ -273,6 +273,11 @@ export async function executionQueue(
                 elapsedMs: Date.now() - startedAt,
                 bytes: updateResult.bytes ?? {},
               });
+              // After the commit only: a rolled-back command changed nothing a profile describes.
+              const profiledBytes = updateResult.bytes ?? {};
+              void afterCommandCommit(async () =>
+                noteProfileTriggers({ services, tournamentIds, methods, bytes: profiledBytes, partial: !!partial }),
+              );
               serverUpdatedAt = updateResult.serverUpdatedAt;
 
               // The records are saved, so the effects their notices asked for describe what is stored. A refused
@@ -571,6 +576,31 @@ function recordLoadProfile({
       fenced,
     });
   }
+}
+
+/**
+ * Tell the tournament profile builder (program item 3.1, TournamentProfileService) about a committed mutation, so it
+ * can mark a profile stale when dates, draws, entries, the schedule or the record's size changed. Synchronous and
+ * non-throwing: a map lookup per method and a size comparison; the rebuild runs later, off the lock. A no-op when the
+ * builder is absent from `services` or disabled (LOAD_PROFILE_BUILDER_ENABLED).
+ */
+function noteProfileTriggers({
+  services,
+  tournamentIds,
+  methods,
+  bytes,
+  partial,
+}: {
+  services?: any;
+  tournamentIds: string[];
+  methods: any[];
+  bytes: Record<string, number>;
+  partial: boolean;
+}): void {
+  const tournamentProfiles = services?.tournamentProfiles;
+  if (!tournamentProfiles?.noteMutation) return;
+  for (const tournamentId of tournamentIds)
+    tournamentProfiles.noteMutation({ tournamentId, methods, recordBytes: bytes[tournamentId] ?? 0, partial });
 }
 
 /**

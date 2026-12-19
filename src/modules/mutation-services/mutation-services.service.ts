@@ -4,6 +4,7 @@ import { CommandReceipts } from 'src/storage/postgres/commandReceipts';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 
 import { PROJECTION_OUTBOX_STORAGE, type IProjectionOutboxStorage } from 'src/storage/interfaces';
+import { TournamentProfileService } from '../telemetry/tournament-profile.service';
 import { LoadProfileService } from '../telemetry/load-profile.service';
 
 /**
@@ -49,6 +50,8 @@ export class MutationServicesService {
     // mirrors (UPSTREAM_SERVER_URL set): the command then writes the mirror's queue row in its own transaction, on
     // every executionQueue path. Absent, the bag carries undefined: no row, and no transaction a mirror would need.
     @Optional() private readonly mutationMirror?: MutationMirrorService,
+    // Optional: TelemetryModule provides it, and a test module may not. Inert unless LOAD_PROFILE_BUILDER_ENABLED=true.
+    @Optional() private readonly tournamentProfiles?: TournamentProfileService,
   ) {}
 
   /**
@@ -63,6 +66,7 @@ export class MutationServicesService {
       loadProfile: this.loadProfile,
       drawIntegrityFindings: this.drawIntegrityFindings,
       mutationMirror: this.mutationMirror?.isEnabled ? this.mutationMirror : undefined,
+      tournamentProfiles: this.tournamentProfiles,
       ...requestScoped,
     };
   }
