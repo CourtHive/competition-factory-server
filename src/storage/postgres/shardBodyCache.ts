@@ -1,7 +1,11 @@
+import { LIFECYCLE_CLASS, type LifecycleClass } from '../../modules/telemetry/lifecycleClass';
+
 // PostgreSQL supplies the revision and JSON text from one statement. Only that statement can
 // authorize use of a handle. Each parse returns an object owned by the individual reader.
 export interface ShardBodyHandle {
   readonly token: string;
+  /** UTF-8 bytes of the retained body: what a hit saved PostgreSQL from sending. */
+  readonly bytes: number;
   parse<T>(): T;
 }
 
@@ -34,6 +38,50 @@ const emptySnapshot: ShardBodySnapshot = {
 const entryOverhead = 512;
 const leaseOverhead = 384;
 
+/**
+ * Why an entry left the cache. `budget`: the LRU made room for a fill. `revision`: a fill of the same row at a newer
+ * revision replaced it (the validating SELECT returned a changed body). `explicit`: the tournament was deleted
+ * through this adapter, so its entries were dropped rather than left to age out.
+ */
+export const SHARD_EVICTION_CAUSES = ['budget', 'revision', 'explicit'] as const;
+export type ShardEvictionCause = (typeof SHARD_EVICTION_CAUSES)[number];
+
+/** Cumulative for the cache's lifetime, per lifecycle class of the tournament when its body was filled. */
+export interface ShardCacheClassCounters {
+  fills: number;
+  fillBytes: number;
+  /** Fills refused: one body larger than the whole budget, or no room left beside the pinned entries. */
+  rejected: number;
+  evictions: Record<ShardEvictionCause, number>;
+  evictedBytes: Record<ShardEvictionCause, number>;
+}
+
+export interface ShardCacheGauges {
+  budgetBytes: number;
+  /** Everything charged to the budget: entries, their overheads and extra snapshot leases. */
+  retainedBytes: number;
+  /** Charged bytes an in-flight read holds pinned, which the LRU cannot evict. */
+  pinnedBytes: number;
+  entries: number;
+  tournaments: number;
+  /** Entries and their charged bytes by the lifecycle class each was filled under (leases excluded). */
+  byClass: Partial<Record<LifecycleClass, { entries: number; bytes: number }>>;
+}
+
+const zeroCauses = (): Record<ShardEvictionCause, number> => ({ budget: 0, revision: 0, explicit: 0 });
+export const emptyShardCacheCounters = (): ShardCacheClassCounters => ({
+  fills: 0,
+  fillBytes: 0,
+  rejected: 0,
+  evictions: zeroCauses(),
+  evictedBytes: zeroCauses(),
+});
+const copyCounters = (c: ShardCacheClassCounters): ShardCacheClassCounters => ({
+  ...c,
+  evictions: { ...c.evictions },
+  evictedBytes: { ...c.evictedBytes },
+});
+
 interface TournamentEntries {
   readonly id: string;
   shell?: Entry;
@@ -43,6 +91,7 @@ interface TournamentEntries {
 
 interface Entry {
   index: TournamentEntries;
+  lifecycle: LifecycleClass;
   location: ShardBodyLocation;
   drawKey: string;
   token: string;
@@ -61,6 +110,7 @@ export class ShardBodyCache {
   private readonly recency = new Set<Entry>(); // LRU to MRU, across kinds and tournaments
   private charged = 0;
   private pinnedBytes = 0;
+  private readonly counts = new Map<LifecycleClass, ShardCacheClassCounters>();
 
   constructor(private readonly budget: number) {
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('Invalid shard cache byte budget');
@@ -78,6 +128,50 @@ export class ShardBodyCache {
     return this.tournaments.size;
   }
 
+  private countersFor(lifecycle: LifecycleClass) {
+    let counters = this.counts.get(lifecycle);
+    if (!counters) this.counts.set(lifecycle, (counters = emptyShardCacheCounters()));
+    return counters;
+  }
+
+  private evict(entry: Entry, cause: ShardEvictionCause) {
+    this.remove(entry);
+    const counters = this.countersFor(entry.lifecycle);
+    counters.evictions[cause]++;
+    counters.evictedBytes[cause] += entry.bytes;
+  }
+
+  /** A copy of the lifetime counters, by lifecycle class. */
+  counters(): Map<LifecycleClass, ShardCacheClassCounters> {
+    return new Map([...this.counts].map(([lifecycle, c]) => [lifecycle, copyCounters(c)]));
+  }
+
+  /** What the cache holds now. Walks the entries: for the admin surface, not the read path. */
+  gauges(): ShardCacheGauges {
+    const byClass: ShardCacheGauges['byClass'] = {};
+    for (const entry of this.recency) {
+      const held = (byClass[entry.lifecycle] ??= { entries: 0, bytes: 0 });
+      held.entries++;
+      held.bytes += entry.bytes;
+    }
+    return {
+      budgetBytes: this.budget,
+      retainedBytes: this.charged,
+      pinnedBytes: this.pinnedBytes,
+      entries: this.recency.size,
+      tournaments: this.tournaments.size,
+      byClass,
+    };
+  }
+
+  /** Drop every entry of a tournament this process deleted. Snapshots still holding one keep it until released. */
+  evictTournament(tournamentId: string): void {
+    const index = this.tournaments.get(tournamentId);
+    if (!index) return;
+    const entries = [index.shell, ...index.draws.values(), index.roster];
+    for (const entry of entries) if (entry) this.evict(entry, 'explicit');
+  }
+
   private remove(entry: Entry) {
     const { index, location } = entry;
     this.recency.delete(entry);
@@ -88,7 +182,13 @@ export class ShardBodyCache {
     if (!entry.pins) this.charged -= entry.bytes;
   }
 
-  put(tournamentId: string, location: ShardBodyLocation, token: string, jsonText: string): void {
+  put(
+    tournamentId: string,
+    location: ShardBodyLocation,
+    token: string,
+    jsonText: string,
+    lifecycle: LifecycleClass = LIFECYCLE_CLASS.UNKNOWN,
+  ): void {
     if (!this.budget) return;
     let index = this.tournaments.get(tournamentId);
     const drawKey = location.kind === 'draw' ? drawBodyKey(location.eventOrd, location.ord) : '';
@@ -101,16 +201,24 @@ export class ShardBodyCache {
     else prior = index?.shell;
 
     if (prior?.token === token) return; // concurrent fills for the identical physical row version
-    if (prior) this.remove(prior); // old snapshots may still own it, including after an oversized replacement
+    // Old snapshots may still own it, including after an oversized replacement.
+    if (prior) this.evict(prior, 'revision');
 
+    const counters = this.countersFor(lifecycle);
     const overhead = entryOverhead + leaseOverhead + 2 * keyUnits;
-    if (overhead + jsonText.length > this.budget) return;
+    if (overhead + jsonText.length > this.budget) {
+      counters.rejected++;
+      return;
+    }
     const bodyBytes = Buffer.byteLength(jsonText, 'utf8');
     const bytes = overhead + bodyBytes;
-    if (bytes + this.pinnedBytes > this.budget) return;
+    if (bytes + this.pinnedBytes > this.budget) {
+      counters.rejected++;
+      return;
+    }
     for (const entry of this.recency) {
       if (this.charged + bytes <= this.budget) break;
-      if (!entry.pins) this.remove(entry);
+      if (!entry.pins) this.evict(entry, 'budget');
     }
 
     // Removal/eviction above can unlink the last entry of this very tournament.
@@ -134,12 +242,14 @@ export class ShardBodyCache {
         : location.kind === 'shell'
           ? { kind: 'shell' }
           : { kind: 'roster' };
-    const entry: Entry = { index, location: owned, drawKey, token: ownString(token), body, bytes, pins: 0 };
+    const entry: Entry = { index, lifecycle, location: owned, drawKey, token: ownString(token), body, bytes, pins: 0 };
     if (owned.kind === 'draw') index.draws.set(drawKey, entry);
     else if (owned.kind === 'roster') index.roster = entry;
     else index.shell = entry;
     this.recency.add(entry);
     this.charged += bytes;
+    counters.fills++;
+    counters.fillBytes += bytes;
   }
 
   private pin(entry: Entry | undefined, leases: Array<() => void>): ShardBodyHandle | undefined {
@@ -168,6 +278,7 @@ export class ShardBodyCache {
         if (!pinned) throw new Error('Shard body snapshot was released');
         return pinned.token;
       },
+      bytes: entry.body.length,
       parse: <T>() => {
         if (!pinned) throw new Error('Shard body snapshot was released');
         // Only a SQL-validated hit promotes the entry. Sending a hint for an unused row does not.
