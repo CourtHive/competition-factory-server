@@ -1,4 +1,11 @@
-import { configuredShardBodyCache, drawBodyKey, ShardBodyCache, type ShardBodyLocation } from './shardBodyCache';
+import { Logger } from '@nestjs/common';
+import {
+  configuredShardBodyCache,
+  DEFAULT_SHARD_CACHE_BYTES,
+  drawBodyKey,
+  ShardBodyCache,
+  type ShardBodyLocation,
+} from './shardBodyCache';
 
 const shell = { kind: 'shell' } as const;
 const roster: ShardBodyLocation = { kind: 'roster' };
@@ -27,20 +34,30 @@ function version(cache: ShardBodyCache, id: string) {
   }
 }
 
-it('requires a positive integral configured budget and defaults off', () => {
+it('defaults on at the default budget, turns off at zero and refuses anything but a byte count', () => {
+  const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   try {
-    vi.stubEnv('CFS_SHARD_CACHE_BYTES', undefined);
-    expect(configuredShardBodyCache()).toBeUndefined();
-    for (const text of ['', '0', '-1', '1.5', 'NaN', 'Infinity', '9007199254740992', 'one']) {
+    for (const unset of [undefined, '', '  ']) {
+      vi.stubEnv('CFS_SHARD_CACHE_BYTES', unset);
+      const cache = configuredShardBodyCache();
+      expect(cache).toBeInstanceOf(ShardBodyCache);
+      expect(cache?.gauges().budgetBytes).toBe(DEFAULT_SHARD_CACHE_BYTES);
+    }
+    expect(DEFAULT_SHARD_CACHE_BYTES).toBe(64 * 1024 * 1024);
+    for (const off of ['0', ' 0 ', '000']) expect(configuredShardBodyCache(off)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+    for (const text of ['-1', '1.5', 'NaN', 'Infinity', '9007199254740992', 'one', '64MiB']) {
       expect(configuredShardBodyCache(text)).toBeUndefined();
     }
+    expect(warn).toHaveBeenCalledTimes(7);
     vi.stubEnv('CFS_SHARD_CACHE_BYTES', ' 1024 ');
-    expect(configuredShardBodyCache()).toBeInstanceOf(ShardBodyCache);
+    expect(configuredShardBodyCache()?.gauges().budgetBytes).toBe(1024);
     expect(new ShardBodyCache(0).enabled).toBe(false);
     expect(new ShardBodyCache(512).enabled).toBe(true);
     expect(() => new ShardBodyCache(-1)).toThrow(RangeError);
   } finally {
     vi.unstubAllEnvs();
+    warn.mockRestore();
   }
 });
 
