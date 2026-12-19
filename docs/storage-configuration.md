@@ -142,3 +142,47 @@ Later migrations add user UUIDs, user↔provider associations, tournament
 assignments, an audit log, provisioner tables, and bolt-history event storage.
 The authoritative source is the ordered SQL in
 `src/storage/postgres/migrations/`.
+
+## Shard Body Cache
+
+A CFS process that reads sharded tournaments through the physical footprint reader
+(`CFS_PHYSICAL_FOOTPRINT_READS=true` with `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS`) keeps the shell, draw and
+participants bodies it last loaded in a worker-local LRU. Every use is validated against the row's revision in the
+same SELECT that would otherwise send the body, so a body changed by another process is never served
+(`src/storage/postgres/shardBodyCache.ts`; coherence across processes is proven by `shardCacheCoherence.e2e.spec.ts`).
+
+| `CFS_SHARD_CACHE_BYTES` | Behaviour |
+| --- | --- |
+| unset or blank | **on**, at the default budget of 64 MiB (67108864 bytes) per process |
+| `0` | off: the uncached physical reader |
+| a positive integer | on, with that many bytes per process |
+| anything else | refused with a warning at startup; the cache stays off |
+
+The setting has no effect unless physical footprint reads are on. Mutations never read from the cache (their fetch is
+authoritative), and a command transaction never fills it.
+
+**Why 64 MiB.** The budget is charged with each body's UTF-8 bytes, its keys and token, and fixed allowances for the
+entry and its first snapshot lease. The record-size evidence (Mentat `assessment/2026-11-23-cfs-keep-warm/`):
+
+- Compact documents: ITA median 21 KB and p95 95 KB; audited median 235 KB, p95 480 KB, maximum 886 KB. The large
+  qualification tier was 1.02 to 2.54 MiB, with a participants row averaging 581 KB.
+- A large tournament's read working set (shell, the selected event's draws, the participants row) is about 1 to
+  1.5 MiB, so 64 MiB keeps about forty of the largest tournaments warm per process, or a few hundred median ones.
+- The worker-cache model saturated at 1 MiB for bursts on one tournament and at 8 MiB for uniform traffic over
+  fifteen large tournaments without their participants; 64 MiB leaves room for the participants rows and for more
+  live tournaments per process than that model held.
+- The Button qualification ran every hot, cold and sibling measurement at 64 MiB: it is the qualified configuration.
+
+Bodies are exact-sized Buffers outside the V8 heap. Nearly all of the 64 MiB charged is that external memory, which
+does not count against the heap limit; the keys and tokens on the heap are charged too. Parsed records are private to
+each request and are freed with it. A host
+running N CFS processes should allow N × 64 MiB for the cache.
+
+**The budget is per process.** CFS processes are not told which pool they serve or how many processes share it (pool
+membership exists only in the router's `CFS_ROUTER_POOLS`), so a pool budget is applied by setting
+`CFS_SHARD_CACHE_BYTES` on each of a pool's processes to the pool's budget divided by its process count.
+
+**Watching it.** The super-admin load window (`src/modules/telemetry/LOAD_WINDOWS.md`) reports `shardCacheStats`: hit
+ratio, bytes reused and transferred, the cold read penalty, fills, rejected fills and evictions by cause, and what the
+cache holds, in total and by lifecycle class. Sustained `budget` evictions of `live` bodies alongside a falling hit
+ratio say the budget is too small for the live tournaments that process serves.

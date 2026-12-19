@@ -1,4 +1,5 @@
 import { LIFECYCLE_CLASS, type LifecycleClass } from '../../modules/telemetry/lifecycleClass';
+import { Logger } from '@nestjs/common';
 
 // PostgreSQL supplies the revision and JSON text from one statement. Only that statement can
 // authorize use of a handle. Each parse returns an object owned by the individual reader.
@@ -320,8 +321,26 @@ export class ShardBodyCache {
   }
 }
 
+/**
+ * The per-worker budget when CFS_SHARD_CACHE_BYTES is unset (hive scale program 2.6; CA 2026-12-12: on by default).
+ * 64 MiB holds the shell, event draws and participants row of about forty of the largest retained tournaments
+ * (1-2.5 MiB documents) or a few hundred median ones, and it is the budget the cache was qualified at. Bodies are
+ * exact-sized Buffers outside the V8 heap. docs/storage-configuration.md has the evidence.
+ */
+export const DEFAULT_SHARD_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The worker's cache, or undefined when it is off. Unset or blank: the default budget. `0`: off, the uncached physical
+ * reader. A positive integer: that budget. Anything else is refused with a warning and leaves the cache off, the
+ * uncached reader every cache read falls back to, rather than guessing a budget.
+ */
 export function configuredShardBodyCache(value = process.env.CFS_SHARD_CACHE_BYTES): ShardBodyCache | undefined {
-  if (!value || !/^\d+$/.test(value.trim())) return;
-  const bytes = Number(value);
-  return Number.isSafeInteger(bytes) && bytes > 0 ? new ShardBodyCache(bytes) : undefined;
+  const text = value?.trim();
+  if (!text) return new ShardBodyCache(DEFAULT_SHARD_CACHE_BYTES);
+  const bytes = /^\d+$/.test(text) ? Number(text) : NaN;
+  if (!Number.isSafeInteger(bytes)) {
+    new Logger('ShardBodyCache').warn(`CFS_SHARD_CACHE_BYTES=${JSON.stringify(value)} is not a byte count: cache off`);
+    return;
+  }
+  return bytes > 0 ? new ShardBodyCache(bytes) : undefined;
 }

@@ -117,10 +117,9 @@ It retains the existing grant, provider-policy and correction checks.
 
 ### Retaining shard bodies between reads
 
-Set `CFS_SHARD_CACHE_BYTES` to a byte budget per CFS worker at startup. For example,
-`8388608` gives one worker 8 MiB for retained entries across its selected tournaments.
-The default of zero keeps the uncached physical reader. Budget across all workers separately:
-four workers configured for 8 MiB can retain up to 32 MiB of accounted entries in total.
+The cache is on by default at 64 MiB per CFS worker. Set `CFS_SHARD_CACHE_BYTES` at startup to another
+byte budget per worker, or to `0` for the uncached physical reader. Budget across all workers separately:
+four workers at the default can retain up to 256 MiB of accounted entries in total.
 Allow additional process memory for request-local parsed objects, in-flight reads and the engine.
 
 The retained parts follow the PostgreSQL layout: one shell, one body per draw definition and one
