@@ -106,8 +106,36 @@ function ownString(value: string) {
   return Buffer.from(value, 'utf16le').toString('utf16le');
 }
 
+/**
+ * The write path's use of the cache (CFS_SHARD_CACHE_WRITE_PATH), cumulative for the cache's lifetime. `reads`: locked
+ * mutation fetches that went through the cache. `hits` / `misses`: bodies reused and transferred over shell, draw and
+ * participants parts. `retained`: bodies a read transferred and the cache kept once its save had committed;
+ * `skippedChanged`: bodies not kept because that save changed the row (the body read is no longer its revision).
+ */
+export interface ShardCacheWritePathCounters {
+  reads: number;
+  hits: number;
+  misses: number;
+  reusedBytes: number;
+  transferredBytes: number;
+  retained: number;
+  skippedChanged: number;
+}
+
+export const emptyWritePathCounters = (): ShardCacheWritePathCounters => ({
+  reads: 0,
+  hits: 0,
+  misses: 0,
+  reusedBytes: 0,
+  transferredBytes: 0,
+  retained: 0,
+  skippedChanged: 0,
+});
+
 export class ShardBodyCache {
   private readonly tournaments = new Map<string, TournamentEntries>();
+  /** Incremented by the physical reader and the save that follows a write-path read; read with writePathCounters(). */
+  readonly writePath: ShardCacheWritePathCounters = emptyWritePathCounters();
   private readonly recency = new Set<Entry>(); // LRU to MRU, across kinds and tournaments
   private charged = 0;
   private pinnedBytes = 0;
@@ -145,6 +173,11 @@ export class ShardBodyCache {
   /** A copy of the lifetime counters, by lifecycle class. */
   counters(): Map<LifecycleClass, ShardCacheClassCounters> {
     return new Map([...this.counts].map(([lifecycle, c]) => [lifecycle, copyCounters(c)]));
+  }
+
+  /** A copy of the write path's lifetime counters. */
+  writePathCounters(): ShardCacheWritePathCounters {
+    return { ...this.writePath };
   }
 
   /** What the cache holds now. Walks the entries: for the admin surface, not the read path. */
@@ -343,4 +376,20 @@ export function configuredShardBodyCache(value = process.env.CFS_SHARD_CACHE_BYT
     return;
   }
   return bytes > 0 ? new ShardBodyCache(bytes) : undefined;
+}
+
+/**
+ * CFS_SHARD_CACHE_WRITE_PATH: whether a mutation's locked fetch may reuse revision-validated bodies from this cache
+ * (hive scale program 2.2; docs/storage-configuration.md, "The write path"). Unset or blank: off, and the locked fetch
+ * is the plain authoritative SELECT it has always been. `true`: on. Anything else is refused with a warning and leaves
+ * it off. Inert without the cache itself (CFS_SHARD_CACHE_BYTES) and partial shard mutations.
+ */
+export function shardCacheWritePathEnabled(value = process.env.CFS_SHARD_CACHE_WRITE_PATH): boolean {
+  const text = value?.trim();
+  if (!text) return false;
+  if (text === 'true') return true;
+  new Logger('ShardBodyCache').warn(
+    `CFS_SHARD_CACHE_WRITE_PATH=${JSON.stringify(value)} is not "true": write path off`,
+  );
+  return false;
 }

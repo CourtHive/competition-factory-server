@@ -161,8 +161,9 @@ same SELECT that would otherwise send the body, so a body changed by another pro
 | a positive integer | on, with that many bytes per process |
 | anything else | refused with a warning at startup; the cache stays off |
 
-The setting has no effect unless physical footprint reads are on. Mutations never read from the cache (their fetch is
-authoritative), and a command transaction never fills it.
+The setting has no effect unless physical footprint reads are on. By default mutations never read from the cache
+(their fetch is authoritative), and a command transaction never fills it; `CFS_SHARD_CACHE_WRITE_PATH` below changes
+the first and keeps the second.
 
 **Why 64 MiB.** The budget is charged with each body's UTF-8 bytes, its keys and token, and fixed allowances for the
 entry and its first snapshot lease. The record-size evidence (Mentat `assessment/2026-11-23-cfs-keep-warm/`):
@@ -189,6 +190,67 @@ membership exists only in the router's `CFS_ROUTER_POOLS`), so a pool budget is 
 ratio, bytes reused and transferred, the cold read penalty, fills, rejected fills and evictions by cause, and what the
 cache holds, in total and by lifecycle class. Sustained `budget` evictions of `live` bodies alongside a falling hit
 ratio say the budget is too small for the live tournaments that process serves.
+
+### The write path
+
+A partial shard mutation (`CFS_PARTIAL_SHARD_MUTATIONS=true`) fetches the shell, its draws and the participants row
+inside the tournament lock, and saves them back with a compare-and-swap on the parent row. With the write path on, that
+locked fetch sends the cache's revisions instead of asking for every body, and PostgreSQL sends back only the bodies
+whose row has moved (hive scale program 2.2).
+
+| `CFS_SHARD_CACHE_WRITE_PATH` | Behaviour |
+| --- | --- |
+| unset or blank | **off**: the locked fetch is the plain authoritative SELECT, exactly as before |
+| `true` | on |
+| anything else | refused with a warning at startup; off |
+
+It has no effect without the cache (`CFS_SHARD_CACHE_BYTES` not `0`), physical footprint reads, and partial shard
+mutations.
+
+**When the locked fetch may use a cached body.** All of these hold, or the body is sent:
+
+1. **Validated in the statement the save is checked against.** The cached revision is compared with the row's
+   `cache_revision` in the same SELECT that returns the parent revision (`xmin` and `updated_at` of the tournament row)
+   the save's compare-and-swap uses, and that applies the authoritative condition (`data IS NULL`, the shards are the
+   record). One statement is one snapshot, so the record handed to the engine is byte for byte the one the plain
+   SELECT would have returned at that moment: the cache changes what crosses the wire, not what is read.
+2. **Read where the command writes.** Inside a command transaction the fetch runs on the transaction's connection,
+   after the claim and the drift fence, as the plain fetch does.
+3. **Only committed versions.** The revision gate gives no token, and so allows no reuse and no keeping, to a
+   transaction that has already written (`pg_current_xact_id_if_assigned()`), and to a database where any of the three
+   revision triggers is not `ALWAYS` enabled, or a standby. Every body reused or kept is a row version some transaction
+   committed.
+4. **A private copy.** Each reuse parses the retained bytes into a new object; the engine mutates its own record, never
+   the cache's.
+
+**Other processes.** The tournament lock is per process, so it does not keep another CFS process from writing
+between this fetch and its save. It never had to: the save takes the parent row `FOR UPDATE` and refuses a parent
+revision that moved (`stale`, retryable), and a newer owner epoch fences it, exactly as for the plain fetch, since
+the revision it compares is the one read in the same statement as the bodies. A body changed by another connection
+before the fetch is caught by its own row revision, even an SQL update that leaves the parent row alone.
+
+**Keeping what it read: after commit, and not the rows the save changed.** The locked fetch puts nothing in the cache.
+The bodies it was sent are kept when the save that follows has been written and its command has committed
+(`afterCommandCommit`: after `COMMIT` for a durable command, at once for a command without a transaction, whose save
+has already committed), and only for rows that save did not change: a changed row's body as read is no longer its
+revision. A durable command that rolls back keeps nothing. A receipt-less command transaction runs its effects after a
+refused ROLLBACK as well; what it keeps then is still only bodies of rows the save did not change, whose committed
+version is the one read, so nothing uncommitted can enter the cache on any path.
+
+**What never uses it.** A tournament the drift sentinel has quarantined (the fence sends it whole before any read), a
+mutation that needs the whole record, an operator-precondition or shadow-sampled mutation (both read the whole record),
+and any read that falls back. The whole-record fetch and save are unchanged.
+
+**Evidence.** The 1.3 equivalence and fault specs (`executionQueue.partialShardMutations.e2e.spec.ts`,
+`storageFaults.e2e.spec.ts`) run with it off and on; with it on each partial read is preceded by a warming read and must
+reuse at least one body. `shardCacheWritePath.e2e.spec.ts` covers a body changed between a cached read and the locked
+fetch (by another process's save, or by SQL on one row alone), keeping after commit, a rolled-back command, a
+transaction that has written, a mutated record, and a quarantined tournament.
+
+**Watching it.** `shardCacheStats.writePath` in the load window: `reads`, `hits` and `misses` (bodies reused and sent),
+`hitRatio`, `reusedBytes`, `transferredBytes`, `retained` (bodies kept after commit) and `skippedChanged` (not kept:
+the save changed the row). Write-path fetches are not counted in the read figures; bodies they keep are counted in
+`fills`, as every fill is.
 
 ## Shard drift sentinel
 

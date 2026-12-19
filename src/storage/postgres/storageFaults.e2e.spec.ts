@@ -15,11 +15,15 @@ import { Pool } from 'pg';
  * second process from losing the first one's update. Each case asserts the invariant and, where it can, a control shows
  * the assertion catches the failure it guards against.
  *
+ * Each case runs twice: with the locked read plain, and with it reusing revision-validated bodies from the shard cache
+ * (CFS_SHARD_CACHE_WRITE_PATH, program 2.2). With it on, every partial read is preceded by a warming read and must
+ * reuse at least one body, so the second run exercises the cached path rather than a cold one.
+ *
  *   STORAGE_LAYOUT_DB_TESTS=true PGGSSENCMODE=disable pnpm test -- storageFaults
  */
-describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
-  'storage faults with two writers (real Postgres)',
-  () => {
+describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true').each(['off', 'on'] as const)(
+  'storage faults with two writers (real Postgres; shard cache write path %s)',
+  (writePath) => {
     const schema = 'storage_faults_' + randomUUID().replace(/-/g, '');
     const tournamentId = 'storage-faults';
     let peer: Pool, poolA: Pool, poolB: Pool;
@@ -36,11 +40,15 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
 
     /** A writer's partial read of one draw, and the basis its save must present. */
     async function partialRead(storage: PostgresTournamentStorage, drawId: string) {
-      const result: any = await storage.readerForTournament(tournamentId)!({
-        footprint: footprint(drawId),
-        authoritative: true,
-      });
+      const reader = storage.readerForTournament(tournamentId)!;
+      const cache = (storage as any).shardCache;
+      const hitsBefore = cache?.writePathCounters().hits ?? 0;
+      // write path on: warm the cache with an ordinary read, so the locked read below reuses validated bodies
+      if (writePath === 'on') expect((await reader({ footprint: footprint(drawId) })).kind).toBe('partial');
+      const result: any = await reader({ footprint: footprint(drawId), authoritative: true });
       expect(result.kind).toBe('partial');
+      if (writePath === 'on') expect(cache.writePathCounters().hits).toBeGreaterThan(hitsBefore);
+      else expect(cache?.writePathCounters().hits ?? 0).toBe(0);
       const record = result.tournamentRecord;
       const basis = {
         parentRevision: result.parentRevision,
@@ -104,6 +112,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
       // read when a storage is constructed
       vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'true');
       vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS', tournamentId);
+      vi.stubEnv('CFS_SHARD_CACHE_WRITE_PATH', writePath === 'on' ? 'true' : '');
       poolA = new Pool({ ...config, max: 2 });
       poolB = new Pool({ ...config, max: 2 });
       // the dying-writer case terminates one of A's connections on purpose

@@ -197,6 +197,67 @@ it('reports hit ratio, bytes, cold penalty, evictions and holdings by lifecycle 
   }
 });
 
+it('reports the write path apart: locked mutation fetches move writePath, never the read figures', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const shellBody = JSON.stringify({
+    tournamentId: 't',
+    startDate: today,
+    endDate: today,
+    events: [{ eventId: 'e', drawDefinitions: [] }],
+  });
+  const drawBody = JSON.stringify({ drawId: 'd' });
+  const draws = [{ event_ord: 0, event_id: 'e', ord: 0, draw_id: 'd', token: 'd1', body: null }];
+  const common = { roster_token: null, roster_body: null, has_roster: false, parent_revision: 'r', updated_at: 'u' };
+  const cold = { ...common, shell_token: 's1', shell_body: shellBody, draws, draw_bodies: drawBody };
+  const hinted = {
+    ...common,
+    shell_token: 's1',
+    shell_body: null,
+    draws: [{ ...draws[0], token: 'd2', body: drawBody }],
+  };
+  const query = vi
+    .fn()
+    .mockImplementationOnce(async () => ({ rows: [structuredClone(cold)] }))
+    .mockImplementationOnce(async () => ({ rows: [structuredClone(hinted)] }));
+  const pool = { query, connect: vi.fn() } as unknown as Pool;
+  const cache = new ShardBodyCache(100_000);
+  registerShardBodyCache(pool, cache);
+  const service = new LoadWindowService(pool);
+  const request = {
+    tournamentId: 't',
+    authoritative: true,
+    footprint: { tournament: false, drawIds: ['d'], eventIds: [], shards: ['shell', 'draw'], wholeRecordMethods: [] },
+  } as never;
+  const { windowId } = service.start();
+  try {
+    // an ordinary read fills the cache; the locked read reuses the shell and is sent the changed draw
+    expect((await readPhysicalFootprint(pool, { ...(request as any), authoritative: false }, cache)).kind).toBe(
+      'partial',
+    );
+    const locked: any = await readPhysicalFootprint(pool, request, cache, { writePath: true });
+    expect(locked.kind).toBe('partial');
+    expect(query.mock.calls[1][0]).toContain('t.data IS NULL');
+    const { shardCache, shardCacheStats: stats } = service.read(windowId, false);
+    expect(shardCache.reads).toBe(1);
+    expect(stats).toMatchObject({ reads: 1, hits: 0, misses: 2, fills: 2 });
+    expect(stats.writePath).toEqual({
+      reads: 1,
+      hits: 1,
+      misses: 1,
+      reusedBytes: Buffer.byteLength(shellBody),
+      transferredBytes: Buffer.byteLength(drawBody),
+      retained: 0,
+      skippedChanged: 0,
+      hitRatio: 0.5,
+    });
+    // kept only when its save hands over what it changed
+    locked.retainAfterSave.retain({ shell: false, drawIds: ['d'], participants: false });
+    expect(service.read(windowId, true).shardCacheStats.writePath).toMatchObject({ retained: 0, skippedChanged: 1 });
+  } finally {
+    service.onModuleDestroy();
+  }
+});
+
 it('reports an empty, cache-less pool with null ratios rather than zeros', () => {
   const pool = { connect: vi.fn() } as unknown as Pool;
   const service = new LoadWindowService(pool);
