@@ -1,24 +1,14 @@
 import { ConflictException, Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
+import { partialShardMutationSnapshot } from '../factory/helpers/executionQueuePartial';
 import { createHistogram, monitorEventLoopDelay } from 'node:perf_hooks';
 import { measureShardCache } from '../../storage/postgres/shardCacheObservation';
 import { measureLockAcquisitions } from '../../services/tournamentMutex';
 import { PG_POOL } from '../../storage/postgres/postgres.config';
+import { summarizeHistogram } from './histogramSummary';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 
 type Histogram = ReturnType<typeof createHistogram>;
-
-function summarize(histogram: Pick<Histogram, 'count' | 'percentile' | 'max'>) {
-  const ms = (n: number) => n / 1e6;
-  const { count } = histogram;
-  return {
-    count,
-    p50: count ? ms(histogram.percentile(50)) : null,
-    p99: count ? ms(histogram.percentile(99)) : null,
-    max: count ? ms(histogram.max) : null,
-  };
-}
-
 // pg.Pool.query also uses this callback overload to acquire its client. Restore the
 // instance's original method on close, so ordinary traffic pays no observer dispatch.
 function measurePool(pool: Pool, histogram: Histogram) {
@@ -40,6 +30,21 @@ function measurePool(pool: Pool, histogram: Histogram) {
   };
 }
 
+/**
+ * The partial-save counters (executionQueuePartial.ts) moved since the window opened. They are process totals, so the
+ * window keeps the totals it opened with and reports the difference; a reset of the totals inside the window (tests
+ * only) reads as zero, never negative.
+ */
+function measurePartialSaves() {
+  const opened = partialShardMutationSnapshot().counts;
+  return () => {
+    const { pid, scope, enabled, narrowing, counts } = partialShardMutationSnapshot();
+    const delta = { ...counts };
+    for (const key of Object.keys(delta)) delta[key] = Math.max(0, counts[key] - opened[key]);
+    return { pid, scope, enabled, narrowing, counts: delta };
+  };
+}
+
 function openWindow(pool: Pool) {
   const loop = monitorEventLoopDelay({ resolution: 10 });
   const lock = createHistogram();
@@ -47,6 +52,7 @@ function openWindow(pool: Pool) {
   const restoreLock = measureLockAcquisitions((ns) => lock.record(ns || BigInt(1)));
   const restorePool = measurePool(pool, pg);
   const shardCache = measureShardCache(pool);
+  const partialSaves = measurePartialSaves();
   const startedAt = new Date().toISOString();
   loop.enable();
   return {
@@ -56,6 +62,7 @@ function openWindow(pool: Pool) {
     lock,
     pg,
     shardCache,
+    partialSaves,
     close() {
       shardCache.close();
       loop.disable();
@@ -90,10 +97,12 @@ export class LoadWindowService implements OnModuleDestroy {
       endedAt,
       unit: 'ms',
       resolutionMs: 10,
-      eventLoop: summarize(w.loop),
-      tournamentLock: summarize(w.lock),
-      postgresPool: summarize(w.pg),
+      eventLoop: summarizeHistogram(w.loop),
+      tournamentLock: summarizeHistogram(w.lock),
+      postgresPool: summarizeHistogram(w.pg),
       shardCache: w.shardCache.snapshot(),
+      shardCacheStats: w.shardCache.stats(),
+      partialSaves: w.partialSaves(),
     };
   }
 

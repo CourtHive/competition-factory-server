@@ -6,7 +6,7 @@ Authorization runs on every request, including retries. The controller replaces 
 
 Inside the tournament mutex, CommandReceipts checks a Postgres transaction-scoped advisory lock for the actor/key pair. A committed receipt returns its original canonical answer and deduplicated=true. Otherwise the real factory queue runs with one request-local SQL connection. Tournament saves, provider reads, calendar writes and participation updates use that connection, and nothing inside a durable command may take a second one from the pool: with every connection held by a command waiting for another, the pool deadlocks (C1). `commandReceipts.connections.spec.ts` runs the real queue through the storage facade on a one-connection pool to hold that line. Work a notice handler starts without awaiting (the MODIFY_TOURNAMENT_DETAIL calendar update, the draw-deletion audit) goes through `afterCommandCommit`, because it could otherwise run on the command's connection after it is released. A failed post-commit effect is logged and never turns a committed command into an error; participation uses a savepoint rather than committing the ambient transaction. Successful record writes and their receipt commit together. Partial/failed/fenced saves roll back the transaction. A lost COMMIT reply remains uncertain: retrying the same key discovers whether that transaction committed.
 
-The receipt commits before releasing the tournament mutex. Projection deltas are enqueued on the command's connection, inside its transaction (a transactional outbox, C2), under a savepoint so a failed span cannot abort the command: they commit or roll back with the record and the receipt. Cache and audit effects run after commit; mirror and controller broadcasts skip deduplicated answers. This prevents re-execution of committed business methods; it does not make best-effort publication exactly once. A process dying after commit but before cache eviction or broadcast can still require the existing client staleness refresh. No receipt TTL is applied: deleting a key while a browser may still replay it would permit another mutation. Any future pruning needs a defined maximum retry age and corresponding client/server protocol. Monitor command_receipts growth through normal database operations.
+The receipt commits before releasing the tournament mutex. Projection deltas are enqueued on the command's connection, inside its transaction (a transactional outbox, C2), under a savepoint so a failed span cannot abort the command: they commit or roll back with the record and the receipt. Cache and audit effects run after commit; controller broadcasts skip deduplicated answers. This prevents re-execution of committed business methods; it does not make best-effort publication exactly once. A process dying after commit but before cache eviction or broadcast can still require the existing client staleness refresh. No receipt TTL is applied: deleting a key while a browser may still replay it would permit another mutation. Any future pruning needs a defined maximum retry age and corresponding client/server protocol. Monitor command_receipts growth through normal database operations.
 
 ## Wholesale saves (C3)
 
@@ -29,3 +29,18 @@ Only a success carrying the matching commandId and durableReceipt=true deletes a
 3. Ship TMX after the server receipt path is available. Existing pre-protocol outbox rows require reconciliation because their earlier server outcome cannot be proven.
 
 Tests include real Postgres transactions in a unique schema (original migration SQL), the real factory queue through that storage, concurrent duplicates, receipt failure, lost COMMIT replies, linked-record fencing rollback, controller authorization/broadcast behavior, client HTTP/queue boundaries, and a real two-page Dexie lease-expiry browser journey. These are local tests; no deployment or production retry experiment is implied.
+
+## Mirrored commands (venue → cloud)
+
+A `local` server with `UPSTREAM_SERVER_URL` set writes its mutation mirror's queue row inside the command's transaction
+(`executionQueue` → `MutationMirrorService.enqueue`, on the command's connection): it commits with the record and the
+receipt, or neither does. A command without a `commandId` then runs in a receipt-less transaction
+(`CommandReceipts.transact`) for the same reason, and its row gets a key minted once and stored. A deduplicated answer
+never runs the command, so it writes no second row.
+
+Each row stores the original `commandId`, the verified local actor and the client fingerprint, and the drain sends them
+as `mirroredCommand`. Upstream, `POST /factory` accepts that identity only from a provider key listed in
+`MUTATION_MIRROR_KEY_IDS` (`factory/helpers/mirroredCommand.ts`) and receipts the command under `(actor, commandId)`
+with the forwarded fingerprint, not under the mirror's own key. A resend after a lost answer, and the same command sent
+upstream directly by the same person, each apply once. Dual-path dedupe needs the venue and the cloud to derive the same
+actor for the person: a cloud-issued token verified on both.

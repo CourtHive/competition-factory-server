@@ -117,10 +117,9 @@ It retains the existing grant, provider-policy and correction checks.
 
 ### Retaining shard bodies between reads
 
-Set `CFS_SHARD_CACHE_BYTES` to a byte budget per CFS worker at startup. For example,
-`8388608` gives one worker 8 MiB for retained entries across its selected tournaments.
-The default of zero keeps the uncached physical reader. Budget across all workers separately:
-four workers configured for 8 MiB can retain up to 32 MiB of accounted entries in total.
+The cache is on by default at 64 MiB per CFS worker. Set `CFS_SHARD_CACHE_BYTES` at startup to another
+byte budget per worker, or to `0` for the uncached physical reader. Budget across all workers separately:
+four workers at the default can retain up to 256 MiB of accounted entries in total.
 Allow additional process memory for request-local parsed objects, in-flight reads and the engine.
 
 The retained parts follow the PostgreSQL layout: one shell, one body per draw definition and one
@@ -153,6 +152,11 @@ cache hit after another draw changes. Document-level writes invalidate the track
 The output contains aggregate counts, with no tournament IDs, draw IDs, actor details or record contents.
 
 ### Sharding roadmap and rollout evidence
+
+To turn sharding on in a deployment, step by step, with what to watch (the drift sentinel and its quarantine,
+<code>GET /admin/shard-drift</code> and its partial-save counters) and how to back out, follow the operator
+runbook. A quarantined tournament keeps taking writes as whole-record saves, never refused, and a quarantine never
+clears itself. [Record sharding: operations runbook](https://github.com/CourtHive/competition-factory-server/blob/main/docs/sharding-operations.md)
 
 CFS 4.21.0 can serve eligible reads from synchronized shards. Since migration 068 a sharded
 tournament's shards are its record. With <code>CFS_PARTIAL_SHARD_MUTATIONS</code> a mutation on such a

@@ -1,4 +1,9 @@
-import type { PhysicalFootprintRead, PhysicalFootprintRequest } from '../interfaces/tournament-storage.interface';
+import type {
+  PhysicalFootprintRead,
+  PhysicalFootprintRequest,
+  ShardBodiesAfterSave,
+} from '../interfaces/tournament-storage.interface';
+import { classifyTournament, type LifecycleClass } from '../../modules/telemetry/lifecycleClass';
 import type { DrawDefinition, Participant, Tournament } from 'competition-factory';
 import { ACTIVE_SHARD_CACHE_REVISIONS_SQL } from './shardCacheRevisionGuard';
 import { ACTIVE_SHARD_SYNC_SQL } from './physicalFootprintTrigger';
@@ -291,21 +296,72 @@ function attachColdBodies(rows: WireBody[] | null, text: string | null) {
 }
 
 async function selectConditionalRow(
-  pool: Pool,
+  db: Pick<Pool, 'query'>,
   request: PhysicalFootprintRequest,
   scope: Scope,
   snapshot: ShardBodySnapshot,
 ): Promise<ConditionalRow | undefined> {
+  const authoritative = !!request.authoritative;
   if (snapshot.shell || snapshot.draws.size || snapshot.roster) {
-    const result = await pool.query<ConditionalRow>(selectParts(scope, 'hinted'), hintArgs(request, scope, snapshot));
+    const result = await db.query<ConditionalRow>(
+      selectParts(scope, 'hinted', authoritative),
+      hintArgs(request, scope, snapshot),
+    );
     return result.rows[0];
   }
   const args = [request.tournamentId, request.footprint.drawIds];
   if (scope === 'eventDraws') args.push(request.footprint.eventIds[0]);
-  const result = await pool.query<ConditionalRow & { draw_bodies: string }>(selectParts(scope, 'cold'), args);
+  const result = await db.query<ConditionalRow & { draw_bodies: string }>(
+    selectParts(scope, 'cold', authoritative),
+    args,
+  );
   const row = result.rows[0];
   if (row) attachColdBodies(row.draws, row.draw_bodies);
   return row;
+}
+
+interface PendingBody {
+  location: ShardBodyLocation;
+  token: string;
+  text: string;
+}
+
+/**
+ * THE WRITE PATH (CFS_SHARD_CACHE_WRITE_PATH; docs/storage-configuration.md, "The write path"). A locked mutation
+ * fetch keeps nothing at read time. What it transferred is kept only after the save that follows has committed, and
+ * only for rows that save did not change: a changed row's body read here is no longer its revision. Every token the
+ * read returned is a committed row version, since the revision gate withholds tokens from a transaction that has
+ * written; so what is kept can only be a body some committed revision holds, whatever happens to the command.
+ */
+function retainAfterSave(
+  cache: ShardBodyCache,
+  tournamentId: string,
+  pending: PendingBody[],
+  lifecycle: LifecycleClass,
+): ShardBodiesAfterSave | undefined {
+  if (!pending.length) return undefined;
+  let done = false;
+  return {
+    retain(changed) {
+      if (done) return;
+      done = true;
+      for (const body of pending) {
+        const { location } = body;
+        const stale =
+          location.kind === 'shell'
+            ? changed.shell
+            : location.kind === 'roster'
+              ? changed.participants
+              : changed.drawIds.includes(location.drawId);
+        if (stale) {
+          cache.writePath.skippedChanged++;
+          continue;
+        }
+        cache.put(tournamentId, location, body.token, body.text, lifecycle);
+        cache.writePath.retained++;
+      }
+    },
+  };
 }
 
 async function conditionalRead(
@@ -313,12 +369,19 @@ async function conditionalRead(
   request: PhysicalFootprintRequest,
   scope: Scope,
   cache: ShardBodyCache,
+  writePath = false,
 ): Promise<PhysicalFootprintRead> {
   const { tournamentId, footprint } = request;
   const snapshot = cache.snapshot(tournamentId, footprint.drawIds, footprint.eventIds[0], scope !== 'draw');
-  const pending: { location: ShardBodyLocation; token: string; text: string }[] = [];
+  const pending: PendingBody[] = [];
   const hits = { shell: 0, draw: 0, roster: 0 },
     loaded = { shell: 0, draw: 0, roster: 0 };
+  // Only while a measurement window is open: the bodies' byte sizes, counted after the timer stops. The write path
+  // keeps its own counters (cache.writePath), so a mutation's fetch never moves the read figures.
+  const observe = writePath ? undefined : shardCacheReadObserver(pool);
+  let transferredBytes = 0;
+  const loadedTexts: string[] = [];
+  let reusedBytes = 0;
   function decode<T>(
     text: string | null,
     token: string | null,
@@ -329,19 +392,26 @@ async function conditionalRead(
       if (!handle || handle.token !== token)
         throw new Error('Physical shard hit without its validated snapshot handle');
       hits[location.kind]++;
+      reusedBytes += handle.bytes;
       return handle.parse<T>();
     }
     loaded[location.kind]++;
+    if (observe) loadedTexts.push(text);
+    if (writePath) transferredBytes += Buffer.byteLength(text, 'utf8');
     if (token !== null) pending.push({ location, token, text });
     return JSON.parse(text);
   }
 
   let result: PhysicalFootprintRead;
-  const observe = shardCacheReadObserver(pool);
+  let lifecycle: LifecycleClass;
+  const started = observe ? process.hrtime.bigint() : undefined;
   try {
-    const row = await selectConditionalRow(pool, request, scope, snapshot);
+    // The write path reads where the command writes: on its transaction's connection when it has one.
+    const row = await selectConditionalRow(writePath ? (commandClient(pool) ?? pool) : pool, request, scope, snapshot);
     if (!row) return { kind: 'fallback', reason: 'missing-shards-or-layout' };
     const shell = decode<Tournament>(row.shell_body, row.shell_token, { kind: 'shell' }, snapshot.shell);
+    // From the shell's dates, as the load profile and the router classify: no extra read.
+    lifecycle = classifyTournament(shell);
     const draws = row.draws.map((d) => {
       const location: ShardBodyLocation = {
         kind: 'draw',
@@ -376,29 +446,54 @@ async function conditionalRead(
   } finally {
     snapshot.release();
   }
+  if (writePath) {
+    if (result.kind !== 'partial') return result;
+    const counters = cache.writePath;
+    counters.reads++;
+    counters.hits += hits.shell + hits.draw + hits.roster;
+    counters.misses += loaded.shell + loaded.draw + loaded.roster;
+    counters.reusedBytes += reusedBytes;
+    counters.transferredBytes += transferredBytes;
+    const retain = retainAfterSave(cache, tournamentId, pending, lifecycle);
+    return retain ? { ...result, retainAfterSave: retain } : result;
+  }
   if (result.kind === 'partial') {
+    const elapsedNs = started === undefined ? undefined : process.hrtime.bigint() - started;
     // Keep the original row text. The assembled shell now also points at other rows.
-    for (const { location, token, text } of pending) cache.put(tournamentId, location, token, text);
-    observe?.(hits, loaded);
+    for (const { location, token, text } of pending) cache.put(tournamentId, location, token, text, lifecycle);
+    if (observe && elapsedNs !== undefined) {
+      const transferredBytes = loadedTexts.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0);
+      observe(hits, loaded, { lifecycle, elapsedNs, reusedBytes, transferredBytes });
+    }
   }
   return result;
 }
 
 /**
  * One primary statement owns the layout, binding, membership, versions and bodies. The command
- * connection uses the plain SELECT so uncommitted data can never enter or hit the shared LRU.
+ * connection uses the plain SELECT so uncommitted data can never enter or hit the shared LRU
+ * (with the write path on, the revision gate gives a transaction that has written no token, to the same end).
  * The caller marks the returned private object and owns whole-record fallback and persistence.
+ *
+ * `writePath` (CFS_SHARD_CACHE_WRITE_PATH): an authoritative read, one a mutation will write back, may use the cache
+ * too. Each reused body is validated against its row's revision in the same statement that returns the parent
+ * revision the save's compare-and-swap is checked against, so the record is the one the plain SELECT would have
+ * returned at that snapshot; transferred bodies are kept only after the save commits (`retainAfterSave`).
  */
 export async function readPhysicalFootprint(
   pool: Pool,
   request: PhysicalFootprintRequest,
   cache?: ShardBodyCache,
+  options?: { writePath?: boolean },
 ): Promise<PhysicalFootprintRead> {
   const scope = scopeOf(request);
   if (!scope) return { kind: 'fallback', reason: 'unsupported-footprint' };
-  // An authoritative read is one a mutation will write back: never served from the shared cache.
+  // An authoritative read is one a mutation will write back: never served from the shared cache, unless the write path
+  // is on.
   if (cache?.enabled && !request.authoritative && !commandTransaction.getStore())
     return conditionalRead(pool, request, scope, cache);
+  if (cache?.enabled && request.authoritative && options?.writePath)
+    return conditionalRead(pool, request, scope, cache, true);
   const { tournamentId, footprint } = request;
   const args =
     scope === 'eventDraws'

@@ -19,6 +19,7 @@ import { SaveTournamentRecordsDto } from './dto/saveTournamentRecords.dto';
 import { GetScheduleProjectionDto } from './dto/getScheduleProjection.dto';
 import { RolesGuard } from 'src/modules/account/auth/guards/role.guard';
 import { scoreCommand } from './functions/private/setMatchUpStatus';
+import { mirroredCommandIdentity } from './helpers/mirroredCommand';
 import { BackfillPrivacyPinsDto } from './dto/backfillPrivacyPins.dto';
 import { ApplyPrivacyPolicyDto } from './dto/applyPrivacyPolicy.dto';
 import { GetTournamentInfoDto } from './dto/getTournamentInfo.dto';
@@ -426,6 +427,10 @@ export class FactoryController {
     // applies these in TmxGateway; this route previously applied NEITHER, so a
     // CLIENT could post the same `methods` array over HTTP and bypass both.
     // Same gate, one implementation (A10).
+    // A venue's mutation mirror forwards the ORIGINAL command's identity (helpers/mirroredCommand.ts): receipted under
+    // it, a resend after a lost answer, or the same command also sent here directly, applies once. Only a trusted
+    // mirror key may forward one; the commandUser check below is for a caller's own key and does not apply.
+    const mirrored = mirroredCommandIdentity(eqd, req);
     if (eqd?.commandId !== undefined && (eqd as any).commandUser !== req.user?.email)
       throw new ForbiddenException('Durable command belongs to another user');
     const requestedMethods: string[] = (eqd?.methods ?? []).map((m: any) => m?.method).filter(Boolean);
@@ -444,9 +449,11 @@ export class FactoryController {
     // operator attestation naming somebody else was saved as sent.
     const payload: any = {
       ...eqd,
+      mirroredCommand: undefined,
       auditSource: req.auditSource,
       commandActor: req.user?.userId ?? req.user?.sub ?? req.user?.email,
       commandFingerprint: commandFingerprint(eqd),
+      ...mirrored,
     };
     const restamped = stampVerifiedIdentity(payload, req.user);
     if (restamped) {

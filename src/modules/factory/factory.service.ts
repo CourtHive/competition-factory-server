@@ -1,7 +1,7 @@
 import { warmEventDataCache } from './functions/private/warmEventDataCache';
 import { attachedParticipantPolicy, resolvePublicParticipantPolicy } from './functions/public/participantPrivacyPolicy';
 import { readStoredDrawIds, scheduleDrawIntegrityScan, snapshotSavedDraws } from './helpers/executionQueueIntegrity';
-import { BadRequestException, ConflictException, Inject, Injectable, Optional, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { SnapshotProjectionService, snapshotMode } from './projection/snapshot-projection.service';
 import { askEngine, factoryConstants, queryGovernor, readModel } from 'competition-factory';
 import { checkEngineError, rejectedRequestSummary } from '../../common/errors/engineError';
@@ -9,7 +9,6 @@ import { MutationServicesService } from '../mutation-services/mutation-services.
 import { attachProviderPrivacyOnCreate } from './helpers/attachProviderPrivacyOnCreate';
 import { generateTournamentRecord as gen } from './helpers/generateTournamentRecord';
 import { queryTournamentRecords } from './functions/private/queryTournamentRecords';
-import { MutationMirrorService } from '../tournament-sync/mutation-mirror.service';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { allTournamentMatchUps } from './functions/private/allTournamentMatchUps';
 import { selectPrivacyApplyTargets } from './helpers/selectPrivacyApplyTargets';
@@ -78,7 +77,6 @@ export class FactoryService {
     @Inject(TOURNAMENT_PROVISIONER_STORAGE)
     private readonly tournamentProvisionerStorage: ITournamentProvisionerStorage,
     @Inject(PROVIDER_STORAGE) private readonly providerStorage: IProviderStorage,
-    @Optional() private readonly mutationMirror?: MutationMirrorService,
   ) {}
 
   getVersion(): any {
@@ -95,6 +93,9 @@ export class FactoryService {
     // mutations. Assembling through MutationServicesService here (rather than
     // at each controller) means every current and future REST caller gets the
     // server-owned services by construction.
+    // The mutation mirror (local role) is in the bag too: the command writes its queue row in its own transaction.
+    // It used to be enqueued here, fire-and-forget after COMMIT, so a crash or a DB error between the two lost a
+    // mutation this server had acknowledged.
     const result = await eq(
       { ...params },
       this.mutationServices.build(services ?? {}),
@@ -107,18 +108,6 @@ export class FactoryService {
       throw new BadRequestException({ message: result.error?.message ?? result.error, code: result.error?.code });
     }
     checkEngineError(result, result?.success ? undefined : rejectedRequestSummary(params));
-
-    // Fire-and-forget: mirror successful mutations to upstream
-    if (result?.success && !result.deduplicated && this.mutationMirror) {
-      const tournamentIds = params?.tournamentIds || (params?.tournamentId && [params.tournamentId]) || [];
-      // The canonical methods, as the broadcast carries them: an intention that wrote nothing is not mirrored.
-      const methods = result.appliedMethods ?? params?.methods ?? params?.executionQueue ?? [];
-      if (methods.length) {
-        this.mutationMirror
-          .enqueue({ tournamentIds, methods })
-          .catch((err) => Logger.error(`Mutation mirror enqueue failed: ${err.message}`, 'FactoryService'));
-      }
-    }
 
     return result;
   }

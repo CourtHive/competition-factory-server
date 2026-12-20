@@ -39,3 +39,19 @@ it('binds one positive cache to every authorized reader on an adapter and isolat
   vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'false');
   expect(make().readerForTournament('a')).toBeUndefined();
 });
+
+it('drops a deleted tournament from its adapter cache as an explicit eviction', async () => {
+  vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'true');
+  vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS', 'a');
+  vi.stubEnv('CFS_SHARD_CACHE_BYTES', '100000');
+  const query = vi.fn(async () => ({ rowCount: 1, rows: [] }));
+  const storage = new PostgresTournamentStorage({ query } as never);
+  await storage.readerForTournament('a')!({ footprint: {} } as never);
+  const cache = vi.mocked(readPhysicalFootprint).mock.calls[0][2] as ShardBodyCache;
+  cache.put('a', { kind: 'shell' }, '1', '{}', 'live');
+  cache.put('b', { kind: 'shell' }, '1', '{}', 'live');
+  await storage.removeTournamentRecords({ tournamentId: 'a' });
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(cache.gauges()).toMatchObject({ entries: 1, tournaments: 1 });
+  expect(cache.counters().get('live')?.evictions).toEqual({ budget: 0, revision: 0, explicit: 1 });
+});

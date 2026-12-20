@@ -47,6 +47,8 @@ export const TOURNAMENT_ROUTES: readonly RegExp[] = [
   /^\/admin\/tournaments\/([^/]+)\/(?:move-provider|availability|registrations)(?:\/.*)?$/,
   /^\/admin\/projection\/rebuild\/([^/]+)\/?$/,
   /^\/admin\/rankings-webhook\/republish\/([^/]+)\/?$/,
+  /^\/admin\/shard-drift\/([^/]+)\/clear\/?$/,
+  /^\/admin\/load-profile\/profile\/([^/]+)(?:\/regenerate)?\/?$/,
 ];
 
 // Generous for a UUID or a descriptive id; anything longer is not a tournament id and is not used to route.

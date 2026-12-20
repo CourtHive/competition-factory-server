@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 
 import { AdminLoadProfileController } from './admin-load-profile.controller';
+import { TournamentProfileService } from './tournament-profile.service';
 import { CspReportController } from './csp-report.controller';
 import { LoadWindowService } from './load-window.service';
 import { LoadProfileService } from './load-profile.service';
@@ -18,12 +19,15 @@ import { LoadProfileService } from './load-profile.service';
  * operator can confirm the disabled state rather than having to infer it from
  * an empty table.
  *
+ * The tournament profile builder (program item 3.1, tournament-profile.service.ts) is inert the same way unless
+ * `LOAD_PROFILE_BUILDER_ENABLED=true`.
+ *
  * Also home to the TMX web CSP report endpoint (`/csp-report`), the other client-measurement ingress.
  */
 @Global()
 @Module({
   controllers: [AdminLoadProfileController, CspReportController],
-  providers: [LoadProfileService, LoadWindowService],
-  exports: [LoadProfileService],
+  providers: [LoadProfileService, LoadWindowService, TournamentProfileService],
+  exports: [LoadProfileService, TournamentProfileService],
 })
 export class TelemetryModule {}

@@ -29,9 +29,18 @@ type Narrowing = 'off' | 'shadow' | 'on';
  * record, read-model outbox, match_up_index, participation index and receipt, while every draw row it did not load is
  * left untouched.
  *
+ * Every case runs twice: with the locked fetch plain, and with it reusing revision-validated bodies from the shard cache
+ * (CFS_SHARD_CACHE_WRITE_PATH, program 2.2). With it on, each sharded tournament is warmed by an ordinary read as it is
+ * prepared, and a partial command must reuse at least one body, so the second run exercises the cached path.
+ *
  *   STORAGE_LAYOUT_DB_TESTS=true PGGSSENCMODE=disable pnpm test -- partialShardMutations
  */
-describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard mutations (real Postgres)', () => {
+describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true').each(['off', 'on'] as const)(
+  'partial shard mutations (real Postgres; shard cache write path %s)',
+  partialShardMutations,
+);
+
+function partialShardMutations(writePath: 'off' | 'on') {
   const schema = 'queue_partial_' + randomUUID().replace(/-/g, '');
   const tournamentId = 'partial-mutation';
   let pool: Pool, peer: Pool;
@@ -70,6 +79,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
   function configure(partial: boolean, narrowing: Narrowing = 'off') {
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', partial ? 'true' : 'false');
     vi.stubEnv('CFS_NARROWED_SHARD_WRITES', narrowing);
+    vi.stubEnv('CFS_SHARD_CACHE_WRITE_PATH', writePath === 'on' ? 'true' : '');
     storage = new PostgresTournamentStorage(pool);
     facade = new TournamentStorageService(
       storage,
@@ -86,7 +96,24 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
     expect((await storage.saveTournamentRecord({ tournamentRecord: structuredClone(template) })).success).toBe(true);
     if (layout === 'sharded') await pool.query("SELECT set_tournament_storage_layout($1, 'sharded')", [tournamentId]);
     if (layout === 'dual-write') await setDualWriteLayout(pool, tournamentId);
+    if (layout === 'sharded') await warm();
     resetPartialShardMutationStats();
+  }
+
+  const writePathHits = (): number => (storage as any).shardCache?.writePathCounters().hits ?? 0;
+  /** Write path on: an ordinary read of the shell, the draw and the participants row, as a viewer's would. */
+  async function warm() {
+    const reader = storage.readerForTournament(tournamentId);
+    if (writePath !== 'on' || !reader) return;
+    const footprint = { tournament: false, shards: ['shell', 'draw', 'drawParticipants'] as any[], eventIds: [] };
+    expect((await reader({ footprint: { ...footprint, drawIds: [drawId], wholeRecordMethods: [] } })).kind).toBe(
+      'partial',
+    );
+  }
+  /** A partial command or read reused cached bodies exactly when the write path is on. */
+  function expectWritePathUsed(hitsBefore: number) {
+    if (writePath === 'on') expect(writePathHits()).toBeGreaterThan(hitsBefore);
+    else expect(writePathHits()).toBe(0);
   }
 
   const rows = async (sql: string) => (await peer.query(sql, [tournamentId])).rows;
@@ -127,7 +154,9 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
     const payload = command(methods());
     const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
     const save = vi.spyOn(storage, 'saveTournamentFootprint');
+    const hitsBefore = writePathHits();
     const partialAck = await execute(payload);
+    if (partialShardMutationStats().partial) expectWritePathUsed(hitsBefore);
     const saved: any = save.mock.results.length ? await save.mock.results[0].value : undefined;
     return {
       wholeAck,
@@ -313,6 +342,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       configure(true);
       await prepare();
       const read = storage.readerForTournament(tournamentId)!;
+      const hitsBefore = writePathHits();
       const result: any = await read({
         footprint: {
           tournament: false,
@@ -324,6 +354,7 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
         authoritative: true,
       });
       expect(result.kind).toBe('partial');
+      expectWritePathUsed(hitsBefore);
       const record = result.tournamentRecord;
       const basis = {
         parentRevision: result.parentRevision,
@@ -601,9 +632,11 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       const offline = await wholeRecord();
       offline.tournamentName = 'Edited offline';
 
+      const hitsBefore = writePathHits();
       const ack: any = await execute(command([score()]));
       expect(ack.success).toBe(true);
       expect(partialShardMutationStats().partial).toBe(partial ? 1 : 0);
+      if (partial) expectWritePathUsed(hitsBefore);
       const s1 = await serverUpdatedAt();
       expect(s1).not.toBe(s0);
       const afterMutation = await settled();
@@ -647,4 +680,4 @@ describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')('partial shard m
       expect(matchUpStatus((await settled()).parent.data)).toBe('COMPLETED');
     });
   });
-});
+}

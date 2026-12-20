@@ -1,5 +1,6 @@
 import { tools } from 'competition-factory';
 import { appendFileSync } from 'node:fs';
+import { Logger } from '@nestjs/common';
 
 import type {
   FootprintNarrowing,
@@ -25,6 +26,13 @@ import type {
  * draws: the projection hydrates matchUps with participants, and a save that names any participant writes the row. The
  * engine is told what was loaded (`loadedFootprint`), so a method that reaches beyond it is refused rather than run
  * against missing data.
+ *
+ * DRIFT FENCE (migration 081, src/modules/shard-drift): a tournament the drift sentinel has quarantined is never read or
+ * saved partly; it loads and saves the whole record, which is what every tournament does with this flag off. Its rows
+ * disagree with each other or with its document, and a partial save writes rows back to the places a partial read found
+ * them, on top of that disagreement. The whole-record path is the one production runs without the flag, so the fence
+ * never makes a tournament less writable than the flag being off. A lookup that fails counts as quarantined. The check
+ * is made inside the tournament lock, before the read: a mutation that starts after the quarantine commits is whole.
  */
 
 type Footprint = PhysicalFootprintRequest['footprint'];
@@ -36,15 +44,44 @@ export interface PartialFetch {
   basis: FootprintSaveBasis;
 }
 
+/**
+ * This process's counts since it started. Each mutation that reaches the partial path (flag on, one tournament with a
+ * physical reader) lands in exactly one of `partial`, `wholeRecord`, `unsupported`, `fallback` or `quarantined`; each
+ * `partial` read is then saved as exactly one of `saved`, `refused` or `failed`. `narrowed`: saves that sent only the
+ * rows the notices named. `narrowingMisses`: saves with at least one shadow miss; `missedRows`: the rows among them.
+ */
 const stats = {
   partial: 0,
+  saved: 0,
+  refused: 0,
+  failed: 0,
+  narrowed: 0,
+  narrowingMisses: 0,
+  missedRows: 0,
   wholeRecord: 0,
   unsupported: 0,
   fallback: 0,
+  quarantined: 0,
 };
 
-export function partialShardMutationStats() {
+export type PartialShardMutationCounts = typeof stats;
+
+export function partialShardMutationStats(): PartialShardMutationCounts {
   return { ...stats };
+}
+
+/**
+ * The operator's view of the counts (GET /admin/shard-drift, the load window): per process, so `pid` says which one,
+ * with the settings that decide whether they can move at all.
+ */
+export function partialShardMutationSnapshot(env: Record<string, string | undefined> = process.env) {
+  return {
+    pid: process.pid,
+    scope: 'process' as const,
+    enabled: partialShardMutationsEnabled(env),
+    narrowing: narrowedShardWrites(env),
+    counts: partialShardMutationStats(),
+  };
 }
 
 export function resetPartialShardMutationStats() {
@@ -99,7 +136,7 @@ export async function fetchPartialForMutation({
 }: {
   methods: any[];
   tournamentIds: string[];
-  storage: Pick<ITournamentStorage, 'readerForTournament'>;
+  storage: Pick<ITournamentStorage, 'readerForTournament' | 'shardDriftQuarantined'>;
 }): Promise<PartialFetch | undefined> {
   if (!partialShardMutationsEnabled() || tournamentIds.length !== 1 || !methods?.length) return undefined;
   const [tournamentId] = tournamentIds;
@@ -107,6 +144,11 @@ export async function fetchPartialForMutation({
   if (!read) return undefined;
 
   const names = methods.map(({ method }) => method).join(',');
+  if (await quarantined(storage, tournamentId)) {
+    stats.quarantined += 1;
+    writeEvidence(`quarantined ${tournamentId} ${names}`);
+    return undefined;
+  }
   let footprint: Footprint;
   try {
     footprint = tools.getMutationFootprint({ methods });
@@ -145,12 +187,30 @@ export async function fetchPartialForMutation({
       drawLocations: result.drawLocations,
       eventIds: (tournamentRecord.events ?? []).map((event: any) => event.eventId),
       loadedFootprint: result.loadedFootprint,
+      // CFS_SHARD_CACHE_WRITE_PATH: the save keeps these in the shard cache once the command commits
+      ...(result.retainAfterSave && { retainAfterSave: result.retainAfterSave }),
     },
   };
 }
 
+/** The drift fence: true when the tournament is quarantined, or when that cannot be told. */
+async function quarantined(storage: Pick<ITournamentStorage, 'shardDriftQuarantined'>, tournamentId: string) {
+  if (!storage.shardDriftQuarantined) return false;
+  try {
+    return await storage.shardDriftQuarantined(tournamentId);
+  } catch (error: any) {
+    Logger.warn(
+      `shard drift quarantine lookup failed for tournament ${tournamentId}; taking the whole-record path: ${error?.message}`,
+      'ShardDriftFence',
+    );
+    return true;
+  }
+}
+
 /**
- * Test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
+ * Counts every partial save's outcome (`saved`, `refused`, `failed`, narrowing and misses) in `stats`, always.
+ *
+ * Evidence, test environments only. CFS_TEST_PARTIAL_MUTATION_LOG names a file that gets one line per partial save (`saved`,
  * `refused` or `failed`, then the tournamentId), and one per mutation that took the whole-record path instead and
  * why (`whole`, `unsupported` or `fallback`, the tournamentId, the methods, the reason), so a whole-stack run can show
  * that partial mutations happened, none was refused, and what kept the rest whole: a green run proves nothing if every
@@ -163,6 +223,12 @@ export function recordPartialSaveEvidence(
 ) {
   const outcome = saved.success ? 'saved' : saved.refused ? 'refused' : 'failed';
   const written = saved.written;
+  stats[outcome] += 1;
+  if (written?.mode === 'narrowed') stats.narrowed += 1;
+  if (written?.misses?.length) {
+    stats.narrowingMisses += 1;
+    stats.missedRows += written.misses.length;
+  }
   const detail = written
     ? ` ${written.mode} shell=${written.sent.shell ? 1 : 0} draws=${written.sent.draws}` +
       ` participants=${Number(written.sent.participants)} changed=${Number(written.changed.shell) + written.changed.drawIds.length + Number(written.changed.participants)}`

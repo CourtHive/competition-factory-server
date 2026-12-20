@@ -17,6 +17,7 @@ import { MutationServicesModule } from '../mutation-services/mutation-services.m
 import { TelemetryModule } from '../telemetry/telemetry.module';
 import { AuditModule } from '../audit/audit.module';
 import { ConfigReadinessModule } from '../config-readiness/config-readiness.module';
+import { ShardDriftModule } from '../shard-drift/shard-drift.module';
 import { isModuleEnabled } from '../../config/server-profile';
 import { MessagingModule } from '../messaging/messaging.module';
 import { ProvidersModule } from '../providers/providers.module';
@@ -89,6 +90,9 @@ const tournamentModules = isModuleEnabled('tournament')
       // Stage 0 of tournament-affinity sharding — per-tournament mutation load
       // telemetry. Inert unless LOAD_PROFILE_ENABLED=true.
       TelemetryModule,
+      // Drift sentinel over sharded tournaments and the partial-save quarantine. Inert unless
+      // CFS_SHARD_DRIFT_SENTINEL_MS is set; the admin surface still serves.
+      ShardDriftModule,
       // Single builder for the executionQueue services bag. Must load after
       // TelemetryModule (it injects LoadProfileService). Both mutation entry
       // points route through it so the bag cannot diverge per call site again.

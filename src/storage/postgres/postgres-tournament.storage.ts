@@ -1,5 +1,6 @@
+import { configuredShardBodyCache, shardCacheWritePathEnabled } from './shardBodyCache';
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { configuredShardBodyCache } from './shardBodyCache';
+import { registerShardBodyCache } from './shardCacheObservation';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { readTournamentRows } from './tournamentRows';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
@@ -44,6 +45,10 @@ export function expectedFor(expected: Record<string, string | null> | undefined,
   if (!expected || typeof expected !== 'object' || !(tournamentId in expected)) return undefined;
   return expected[tournamentId] ?? null;
 }
+
+// Postgres error codes for an object that does not exist: a database migration 081 has not reached.
+const UNDEFINED_FUNCTION = '42883';
+const UNDEFINED_TABLE = '42P01';
 
 export const TOURNAMENT_CHANGED_SINCE_READ = 'Tournament changed since it was read';
 
@@ -108,10 +113,17 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
   private physicalReadersForAll = false;
   private physicalReaderCache: ReturnType<typeof configuredShardBodyCache>;
+  // The one worker-local shard cache every physical reader of this adapter shares, if any.
+  private shardCache: ReturnType<typeof configuredShardBodyCache>;
+  // CFS_SHARD_CACHE_WRITE_PATH: a mutation's locked fetch may reuse validated bodies from shardCache.
+  private shardCacheWritePath = false;
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {
     if (process.env.CFS_PHYSICAL_FOOTPRINT_READS !== 'true') return;
     const cache = configuredShardBodyCache();
+    if (cache) registerShardBodyCache(pool, cache);
+    this.shardCache = cache;
+    this.shardCacheWritePath = !!cache && shardCacheWritePathEnabled();
     for (const value of (process.env.CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS ?? '').split(',')) {
       const tournamentId = value.trim();
       if (!tournamentId) continue;
@@ -129,9 +141,11 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   private physicalReader(tournamentId: string, cache: ReturnType<typeof configuredShardBodyCache>) {
     const reader: PhysicalFootprintReader = async (request) => {
       const bound = { ...request, tournamentId };
-      const read = cache
-        ? await readPhysicalFootprint(this.pool, bound, cache)
-        : await readPhysicalFootprint(this.pool, bound);
+      const read = !cache
+        ? await readPhysicalFootprint(this.pool, bound)
+        : this.shardCacheWritePath
+          ? await readPhysicalFootprint(this.pool, bound, cache, { writePath: true })
+          : await readPhysicalFootprint(this.pool, bound, cache);
       if (read.kind === 'partial') markRecordRevision(read.tournamentRecord, tournamentId, read.parentRevision);
       return read;
     };
@@ -142,6 +156,35 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     const reader = this.physicalReaders.get(tournamentId);
     if (reader || !this.physicalReadersForAll || !tournamentId) return reader;
     return this.physicalReader(tournamentId, this.physicalReaderCache);
+  }
+
+  /**
+   * An open drift quarantine (migration 081; src/modules/shard-drift), read where the caller's command reads. Inside a
+   * command transaction the lookup runs under a savepoint, sent with it as one round trip, so a lookup that fails
+   * leaves the command's transaction usable for the whole-record read the fence then takes. A database without 081
+   * (the function or table absent) holds no quarantine, and says so; any other failure is thrown for the fence to
+   * count as quarantined.
+   */
+  async shardDriftQuarantined(tournamentId: string): Promise<boolean> {
+    const client = commandClient(this.pool);
+    try {
+      if (!client) {
+        const { rows } = await this.pool.query('SELECT shard_drift_quarantined($1) AS quarantined', [tournamentId]);
+        return rows[0]?.quarantined === true;
+      }
+      const results: any = await client.query(
+        `SAVEPOINT shard_drift_fence; SELECT shard_drift_quarantined(${client.escapeLiteral(tournamentId)}) AS quarantined;
+         RELEASE SAVEPOINT shard_drift_fence`,
+      );
+      return results[1]?.rows?.[0]?.quarantined === true;
+    } catch (error: any) {
+      if (client)
+        await client
+          .query('ROLLBACK TO SAVEPOINT shard_drift_fence; RELEASE SAVEPOINT shard_drift_fence')
+          .catch(() => undefined);
+      if (error?.code === UNDEFINED_FUNCTION || error?.code === UNDEFINED_TABLE) return false;
+      throw error;
+    }
   }
 
   async findTournamentRecord({ tournamentId }: { tournamentId: string }) {
@@ -364,6 +407,13 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       draws: row.changed?.draws ?? [],
       participants: !!row.changed?.participants,
     };
+    // SHARD CACHE WRITE PATH: the bodies the read transferred, kept once this command commits (immediately when it has
+    // no transaction: this statement has committed), except the rows this save changed.
+    const retain = basis.retainAfterSave;
+    if (retain)
+      await afterCommandCommit(async () =>
+        retain.retain({ shell: changed.shell, drawIds: changed.draws, participants: changed.participants }),
+      );
     const misses = narrowing === 'shadow' && scope ? narrowingMisses(scope, changed) : undefined;
     if (misses?.length)
       this.logger.error(`narrowed-write shadow miss for tournament ${key}: ${misses.join(', ')} changed but not named`);
@@ -533,6 +583,9 @@ export class PostgresTournamentStorage implements ITournamentStorage {
       `DELETE FROM tournaments WHERE tournament_id = ANY($1)${footprintLocality ? ' RETURNING tournament_id' : ''}`,
       [tournamentIds],
     );
+    // Revision validation already keeps a deleted tournament's bodies from being served; this frees their bytes now
+    // instead of leaving them to age out of the LRU. A rolled-back delete only costs the next read a cold load.
+    for (const tournamentId of tournamentIds) if (tournamentId) this.shardCache?.evictTournament(tournamentId);
 
     if (footprintLocality && result.rowCount) {
       const committed = async () => {

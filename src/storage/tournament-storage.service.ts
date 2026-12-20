@@ -64,6 +64,11 @@ export class TournamentStorageService {
     return this.tournamentStorage.readerForTournament?.(tournamentId);
   }
 
+  /** ITournamentStorage.shardDriftQuarantined; false where the storage has no quarantine. */
+  async shardDriftQuarantined(tournamentId: string): Promise<boolean> {
+    return (await this.tournamentStorage.shardDriftQuarantined?.(tournamentId)) ?? false;
+  }
+
   async findTournamentRecord(params: { tournamentId: string }) {
     return this.tournamentStorage.findTournamentRecord(params);
   }

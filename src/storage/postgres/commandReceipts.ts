@@ -119,14 +119,46 @@ export class CommandReceipts {
     await runCommittedEffects(effects);
     return result;
   }
+
+  /**
+   * A command WITHOUT a commandId, run in one transaction on one connection, with no receipt. For a caller whose
+   * writes must commit together although the client sent no key: the mutation mirror's queue row commits with the
+   * record it describes, or neither does. Answers as an undecorated command does: a refused or unsaved result
+   * rolls back and is returned as it is (never thrown), and the effects it registered still run, exactly as they ran
+   * when this command had no transaction. An exception rolls back and is rethrown, and its effects are dropped.
+   */
+  async transact(apply: () => Promise<any>): Promise<any> {
+    const client = await this.pool.connect();
+    const effects: Array<() => Promise<void>> = [];
+    let result: any;
+    let discard = false;
+    try {
+      await client.query('BEGIN');
+      result = await commandTransaction.run({ pool: this.pool, client, afterCommit: effects }, apply);
+      await client.query(!result?.success || result.error ? 'ROLLBACK' : 'COMMIT');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        discard = true;
+        Logger.error(`Command transaction rollback failed: ${String(rollbackError)}`, 'CommandReceipts');
+      }
+      throw error;
+    } finally {
+      client.release(discard);
+    }
+    await runCommittedEffects(effects);
+    return result;
+  }
 }
 
 export function runDurableCommand(
   payload: any,
   receipts: CommandReceipts | undefined,
   apply: () => Promise<any>,
+  options?: { transaction?: boolean },
 ): Promise<any> {
-  if (payload?.commandId === undefined) return apply();
+  if (payload?.commandId === undefined && !options?.transaction) return apply();
   if (!receipts) throw new Error('Durable command storage unavailable');
-  return receipts.execute(payload, apply);
+  return payload?.commandId === undefined ? receipts.transact(apply) : receipts.execute(payload, apply);
 }
