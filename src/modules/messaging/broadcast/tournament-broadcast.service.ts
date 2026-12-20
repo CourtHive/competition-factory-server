@@ -1,3 +1,11 @@
+import { buildPublicLivePayloadFromMatchUp } from 'src/modules/projectors/transforms/public-live-from-matchup.transform';
+import { REALTIME_PRESENCE, REALTIME_PUBLISHER } from '../realtime/realtime.types';
+import { TournamentStorageService } from 'src/storage/tournament-storage.service';
+import { publicTournamentChannel, tournamentChannel } from '../realtime/channels';
+import { ProjectorService } from 'src/modules/projectors/projector.service';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { notifyOperators } from '../realtime/operatorChanges';
+import { topicConstants, tools } from 'competition-factory';
 import {
   computeFanOutTargets,
   isLinkGraphMutation,
@@ -5,13 +13,6 @@ import {
   venueIdsFromMethods,
   venueIdsFromRecord,
 } from './facility-schedule-broadcast.helpers';
-import { buildPublicLivePayloadFromMatchUp } from 'src/modules/projectors/transforms/public-live-from-matchup.transform';
-import { REALTIME_PRESENCE, REALTIME_PUBLISHER } from '../realtime/realtime.types';
-import { TournamentStorageService } from 'src/storage/tournament-storage.service';
-import { publicTournamentChannel, tournamentChannel } from '../realtime/channels';
-import { ProjectorService } from 'src/modules/projectors/projector.service';
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { topicConstants, tools } from 'competition-factory';
 
 import type { RealtimeChannel, RealtimePresence, RealtimePublisher } from '../realtime/realtime.types';
 
@@ -75,6 +76,10 @@ export class TournamentBroadcastService {
 
     // `originClientId` lets a client recognise its own mutation on a transport that cannot exclude
     // the sender server-side. Socket.IO still excludes it, so today the field is only carried.
+    for (const id of tournamentIds) {
+      notifyOperators(id);
+      this.publisher.wakeOperatorPeers?.(id);
+    }
     const broadcast = {
       methods,
       tournamentIds,
@@ -116,6 +121,8 @@ export class TournamentBroadcastService {
    * server instead of mutating a copy whose ownership changed underneath it. Carries no record content.
    */
   broadcastTournamentReplaced(tournamentId: string, details: { reason: string; serverUpdatedAt?: string }): void {
+    notifyOperators(tournamentId);
+    this.publisher.wakeOperatorPeers?.(tournamentId);
     const event = { tournamentId, reason: details.reason, serverUpdatedAt: details.serverUpdatedAt };
     this.publisher.publish(tournamentChannel(tournamentId), 'tournamentReplaced', event);
     this.logger.log(`[broadcast] tournamentReplaced (${details.reason}) to room of ${tournamentId}`);

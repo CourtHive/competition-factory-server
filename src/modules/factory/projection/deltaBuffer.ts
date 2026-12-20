@@ -1,4 +1,8 @@
 import { DeltaBuffer, ProjectionIntent } from './projectionTypes';
+import { timeItemConstants } from 'competition-factory';
+
+const { ASSIGN_COURT, ASSIGN_VENUE, COURT_ORDER, SCHEDULED_DATE, SCHEDULED_TIME } = timeItemConstants;
+const scheduleItems = new Set([ASSIGN_COURT, ASSIGN_VENUE, COURT_ORDER, SCHEDULED_DATE, SCHEDULED_TIME]);
 
 /**
  * Request-scoped delta buffer. Created in executionQueue ONLY when the
@@ -78,9 +82,8 @@ export function recordPositionAssignments(buffer: DeltaBuffer | undefined, param
 
 /**
  * The fields of a notice's matchUp that its result row reads (`readModel.matchUpResultRow`): status, winning side, the
- * two score strings, the schedule's date and venue, and the progression edges. The intent is stored as JSONB in
- * deferred mode, and the notice carries the whole stored matchUp (sides, time items, a TEAM dual's tieMatchUps), none
- * of which the row reads: the full row set is built from the hydrated draw instead.
+ * two score strings, placement and progression edges. A stored legacy record may still use schedule time items.
+ * Keep only the values and timestamps Factory uses to resolve them. No sides, check-ins or unrelated history.
  */
 export function resultFieldsOf(matchUp: any): any {
   const { matchUpId, matchUpStatus, winningSide, winnerMatchUpId, loserMatchUpId, scheduledDate, venueId } = matchUp;
@@ -89,8 +92,21 @@ export function resultFieldsOf(matchUp: any): any {
     slim.score = { scoreStringSide1: matchUp.score.scoreStringSide1, scoreStringSide2: matchUp.score.scoreStringSide2 };
   }
   if (matchUp.schedule) {
-    const { scheduledDate: date, scheduledTime, venueId: scheduledVenueId } = matchUp.schedule;
-    slim.schedule = { scheduledDate: date, scheduledTime, venueId: scheduledVenueId };
+    const {
+      scheduledDate: date,
+      scheduledTime,
+      calledAt,
+      courtOrder,
+      courtId,
+      venueId: scheduledVenueId,
+    } = matchUp.schedule;
+    slim.schedule = { scheduledDate: date, scheduledTime, calledAt, courtOrder, courtId, venueId: scheduledVenueId };
+  }
+  if (Array.isArray(matchUp.timeItems)) {
+    const items = matchUp.timeItems
+      .filter((item) => scheduleItems.has(item?.itemType))
+      .map(({ itemType, itemValue, createdAt }) => ({ itemType, itemValue, createdAt }));
+    if (items.length) slim.timeItems = items;
   }
   return slim;
 }
