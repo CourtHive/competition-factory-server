@@ -52,6 +52,15 @@ const {
 } = readModel;
 type MatchUpRowContext = readModel.MatchUpRowContext;
 
+// cast() builds the tournaments row with `projectedTournamentRow` where the installed factory has
+// it: that builder adds the columns a full projection carries beyond `tournamentRow`. Using the
+// same one keeps this producer byte-identical to cast(). A factory without it has no such columns,
+// so `tournamentRow` is already the whole row there. Read from the toolkit by name, not
+// destructured, so this compiles against either.
+type TournamentRowBuilder = (record: any) => ReturnType<typeof tournamentRow>;
+const projectTournamentRow: TournamentRowBuilder =
+  (readModel as unknown as { projectedTournamentRow?: TournamentRowBuilder }).projectedTournamentRow ?? tournamentRow;
+
 export interface BuildDeltasArgs {
   intents: ProjectionIntent[];
   tournamentRecords: Record<string, any>;
@@ -612,7 +621,7 @@ function tournamentDeltas(g: Grouped, records: Record<string, any>): ProjectionD
   for (const tournamentId of g.touched) {
     const record = records?.[tournamentId];
     if (!record) continue;
-    const row = tournamentRow(record);
+    const row = projectTournamentRow(record);
     deltas.push(upsert(tournamentId, TABLE_TOURNAMENTS, { tournament_id: tournamentId }, row, 'touchTournament'));
   }
   return deltas;
