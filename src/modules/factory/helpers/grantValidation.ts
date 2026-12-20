@@ -21,11 +21,14 @@ import {
 
 import type { GrantScope } from '@courthive/provider-config';
 
-const CAPABILITY_KEYS: ReadonlySet<string> = new Set<string>(BOOLEAN_PERMISSION_KEYS);
+// Explicit delegation for the tournament creator. This is never a Factory mutation
+// permission, a role default or an implication of a wildcard grant.
+export const ASSIGN_SCORERS = 'canAssignScorers';
+const CAPABILITY_KEYS: ReadonlySet<string> = new Set<string>([...BOOLEAN_PERMISSION_KEYS, ASSIGN_SCORERS]);
 const SCOPE_KEY_SET: ReadonlySet<string> = new Set<string>(SCOPE_KEYS);
 
 /**
- * A capability is a `ProviderPermissions` key, or `'*'` for a full grant
+ * A capability is a `ProviderPermissions` key, explicit scorer delegation, or `'*'` for a full grant
  * narrowed only by scope. Roles are presets that expand to these — the column
  * never holds a role name.
  */
