@@ -26,29 +26,31 @@ export function placementRequest(body: unknown) {
     'courtOrder',
     'timeZone',
   ]);
-  const { commandId, scheduledDate, scheduledTime, venueId, courtId, courtOrder, timeZone } = data;
+  const { commandId, timeZone } = data;
   if (
     typeof commandId !== 'string' ||
     !/^[a-zA-Z0-9_-]{8,128}$/.test(commandId) ||
+    typeof timeZone !== 'string' ||
+    !timeZone.length ||
+    timeZone.length > 100
+  )
+    throw new BadRequestException('Invalid placement');
+  return { target: matchRequest(data.target), commandId, timeZone, schedule: position(data) };
+}
+
+export function position({ scheduledDate, scheduledTime, venueId, courtId, courtOrder }: Record<string, unknown>) {
+  if (
     !validOperatorId(venueId) ||
     !validOperatorId(courtId) ||
     !validTime(scheduledTime) ||
     typeof scheduledDate !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate) ||
-    typeof timeZone !== 'string' ||
-    !timeZone.length ||
-    timeZone.length > 100 ||
     typeof courtOrder !== 'number' ||
     !Number.isSafeInteger(courtOrder) ||
     courtOrder < 1
   )
-    throw new BadRequestException('Invalid placement');
-  return {
-    target: matchRequest(data.target),
-    commandId,
-    timeZone,
-    schedule: { scheduledDate, scheduledTime, venueId, courtId, courtOrder },
-  };
+    throw new BadRequestException('Invalid position');
+  return { scheduledDate, scheduledTime, venueId, courtId, courtOrder };
 }
 
 export function placementOptions(target: MatchIds, tournamentRecord: Tournament, proposedTime?: string) {

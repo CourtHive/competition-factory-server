@@ -1,3 +1,5 @@
+import { queueMethods, queueOptions, queueRequest, requireQueueChoice, requireQueueResult } from './reviewedQueue';
+import { arrivalMethod, arrivalRequest, attendance, requireAttendance } from './attendance';
 import { operatorPostcondition, operatorPrecondition, scoreRequest } from './scoreRequest';
 import { MutationAuthorizationService } from '../factory/mutation-authorization.service';
 import { callMethod, dispatchState, requireReady, type callRequest } from './dispatch';
@@ -20,6 +22,7 @@ import { queryEngine } from '../factory/engines/queryEngine';
 import { OperatorReadBatch } from './operatorReadBatch';
 import { matchPresence } from './matchPresence';
 import type { MatchIds } from './matchRequest';
+import { canAssignScorers } from './scorers';
 import {
   optionsRequest,
   placementMethod,
@@ -68,7 +71,12 @@ export class OperatorMatchService {
     if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
     const result = await this.reads.snapshot(this.storage, ids.tournamentId);
     const record = result.tournamentRecords?.[ids.tournamentId];
-    const { audience, canCheckIn, canPlace, canCall } = await this.authorize(ids, user, record, true);
+    const { audience, canCheckIn, canPlace, canCall, canArrive, canAssign } = await this.authorize(
+      ids,
+      user,
+      record,
+      true,
+    );
     footprintLocality?.observeAccess({
       kind: 'read',
       route: 'operator',
@@ -77,11 +85,23 @@ export class OperatorMatchService {
       eligible: false, // The operator DTO requires the full record.
       version: recordRevision(record),
     });
-    const placement = { ...(canPlace && { canPlace: true }), ...(canCall && { dispatch: dispatchState(ids, record) }) };
+    const placement = {
+      ...(canAssign && { canAssignScorers: true }),
+      ...(canPlace && { canPlace: true }),
+      ...(canCall && { dispatch: dispatchState(ids, record) }),
+    };
     if (!canCheckIn) return { ...this.matchDto(ids, record, audience), ...placement };
     const detail = this.matchDto(ids, record, audience, true);
     const { checkInAllowed, ...match } = detail.match;
-    return { ...detail, ...placement, match, presence: { ...matchPresence(ids, record, user.userId), checkInAllowed } };
+    const presence = { ...matchPresence(ids, record, user.userId), checkInAllowed };
+    const day =
+      canArrive &&
+      attendance(
+        ids,
+        record,
+        presence.participants.map((p) => p.participantId),
+      );
+    return { ...detail, ...placement, match, presence, ...(day && { attendance: day }) };
   }
 
   private async evaluate(ids: MatchIds, user: UserContext, record) {
@@ -145,7 +165,7 @@ export class OperatorMatchService {
         actor: user.userId,
       })) === null;
     // The list covers all courts. A court-specific grant must never reveal the other options.
-    const scheduleAccess = async (method: string) =>
+    const tournamentAccess = async (method: string) =>
       includeOptional &&
       rows.some(
         (row) =>
@@ -165,9 +185,11 @@ export class OperatorMatchService {
         methods: [{ method: method, params: ids }],
         actor: user.userId,
       })) === null;
-    const canPlace = await scheduleAccess(placementMethod);
-    const canCall = await scheduleAccess(callMethod);
-    return { audience, canCheckIn, canPlace, canCall } as const;
+    const canPlace = await tournamentAccess(placementMethod);
+    const canCall = await tournamentAccess(callMethod);
+    const canArrive = canCheckIn && (await tournamentAccess(arrivalMethod));
+    const canAssign = includeOptional && canAssignScorers(user, record, rows);
+    return { audience, canCheckIn, canPlace, canCall, canArrive, canAssign } as const;
   }
 
   private async placementAccess(target: MatchIds, user: UserContext, record) {
@@ -181,6 +203,66 @@ export class OperatorMatchService {
     const record = result.tournamentRecords?.[target.tournamentId];
     await this.placementAccess(target, user, record);
     return placementOptions(target, record, proposedTime);
+  }
+
+  async queueOptions(target: MatchIds, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const result = await this.storage.fetchTournamentRecords({
+      tournamentId: target.tournamentId,
+      captureRevision: true,
+    });
+    const record = result.tournamentRecords?.[target.tournamentId];
+    await this.placementAccess(target, user, record);
+    const options = queueOptions(target, record);
+    const exchanges: (NonNullable<typeof options.exchanges>[number] & { names: string[] })[] = [];
+    for (const peer of options.exchanges ?? []) {
+      try {
+        const access = await this.authorize(peer.target, user, record, true);
+        if (!access.canPlace) continue;
+        const detail = this.matchDto(peer.target, record, access.audience);
+        exchanges.push({ ...peer, names: detail.match.sides.flatMap((s) => (s.name ? [s.name] : [])) });
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
+      }
+    }
+    return { ...options, exchanges };
+  }
+
+  async changeQueue(command: ReturnType<typeof queueRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const { target, peer, commandId, action, revision, from } = command;
+    const { tournamentId } = target;
+    const ensure = async (record) => {
+      await this.placementAccess(target, user, record);
+      if (peer) await this.placementAccess(peer, user, record);
+    };
+    const snapshot = await this.storage.fetchTournamentRecords({ tournamentId });
+    await ensure(snapshot.tournamentRecords?.[tournamentId]);
+    const methods = queueMethods(command);
+    const receipt = await this.delivery.commit({
+      tournamentIds: [tournamentId],
+      methods,
+      rollbackOnError: true,
+      commandId,
+      commandActor: user.userId,
+      userId: user.userId,
+      userEmail: user.email,
+      source: 'api',
+      serverStamped: true,
+      commandFingerprint: commandFingerprint({
+        tournamentId,
+        methods: [{ kind: 'operator-queue', action, revision, from }, ...methods],
+        rollbackOnError: true,
+      }),
+      [operatorPrecondition]: async (records) => {
+        await ensure(records[tournamentId]);
+        requireQueueChoice(command, records[tournamentId]);
+      },
+      [operatorPostcondition]: (records) => requireQueueResult(command, records[tournamentId]),
+    });
+    if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Queue change refused');
+    if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
+    return { commandId, accepted: true };
   }
 
   async call(command: ReturnType<typeof callRequest>, user?: UserContext) {
@@ -266,6 +348,53 @@ export class OperatorMatchService {
       [operatorPostcondition]: (records) => requirePlaced(command, records[tournamentId]),
     });
     if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Placement refused');
+    if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
+    return { commandId, accepted: true };
+  }
+
+  async arrival(command: ReturnType<typeof arrivalRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const { target, participantId, present, commandId, venueId, date } = command;
+    const { tournamentId } = target;
+    const ensureAccess = async (record) => {
+      const { canArrive } = await this.authorize(target, user, record, true);
+      if (!canArrive) throw new ForbiddenException();
+    };
+    const snapshot = await this.storage.fetchTournamentRecords({ tournamentId });
+    await ensureAccess(snapshot.tournamentRecords?.[tournamentId]);
+    const params = {
+      tournamentId,
+      participantIds: [participantId],
+      signInState: present ? 'SIGNED_IN' : 'SIGNED_OUT',
+      arrivalDay: { venueId, date },
+      attributedTo: { attributionType: 'USER', userId: user.userId },
+      occurredAt: '',
+    };
+    const methods = [{ method: arrivalMethod, params }];
+    const receipt = await this.delivery.commit({
+      tournamentIds: [tournamentId],
+      methods,
+      rollbackOnError: true,
+      commandId,
+      commandActor: user.userId,
+      userId: user.userId,
+      userEmail: user.email,
+      source: 'api',
+      serverStamped: true,
+      commandFingerprint: commandFingerprint({
+        tournamentId,
+        methods: [{ kind: 'operator-attendance', ...command }],
+        rollbackOnError: true,
+      }),
+      [operatorPrecondition]: async (records) => {
+        await ensureAccess(records[tournamentId]);
+        stampPresenceAttestations({ methods });
+        requireAttendance(command, records[tournamentId], user.userId, params.occurredAt);
+      },
+      [operatorPostcondition]: (records) =>
+        requireAttendance(command, records[tournamentId], user.userId, params.occurredAt, true),
+    });
+    if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Attendance refused');
     if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
     return { commandId, accepted: true };
   }

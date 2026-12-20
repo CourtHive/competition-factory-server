@@ -2,7 +2,10 @@ import { UserCtx, type UserContext } from '../account/auth/decorators/user-conte
 import { checkedObject, matchRequest, validOperatorId } from './matchRequest';
 import { OperatorMatchService } from './operator-match.service';
 import { optionsRequest, placementRequest } from './placement';
+import { ScorerProvisioning, scorerRequest } from './scorers';
 import { checkInRequest } from './checkInRequest';
+import { queueRequest } from './reviewedQueue';
+import { arrivalRequest } from './attendance';
 import { scoreRequest } from './scoreRequest';
 import { streamChanges } from './changes';
 import { callRequest } from './dispatch';
@@ -31,7 +34,10 @@ export class OperatorMatchEnabled implements CanActivate {
 @Controller('operator')
 @UseGuards(OperatorMatchEnabled)
 export class OperatorController {
-  constructor(private readonly matches: OperatorMatchService) {}
+  constructor(
+    private readonly matches: OperatorMatchService,
+    private readonly scorers: ScorerProvisioning,
+  ) {}
 
   @Post('changes')
   changes(@Body() body: unknown, @Res() res: Response, @UserCtx() user?: UserContext) {
@@ -67,6 +73,20 @@ export class OperatorController {
     return this.matches.placementOptions(optionsRequest(body), user);
   }
 
+  @Post('queue-options')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  queueOptions(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.matches.queueOptions(matchRequest(body), user);
+  }
+
+  @Post('queue')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  queue(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.matches.changeQueue(queueRequest(body), user);
+  }
+
   @Post('call')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -79,6 +99,20 @@ export class OperatorController {
   @Header('Cache-Control', 'no-store')
   place(@Body() body: unknown, @UserCtx() user?: UserContext) {
     return this.matches.place(placementRequest(body), user);
+  }
+
+  @Post('assign-scorer')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  assignScorer(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.scorers.assign(scorerRequest(body), user);
+  }
+
+  @Post('arrival')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  arrival(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.matches.arrival(arrivalRequest(body), user);
   }
 
   @Post('check-in')
