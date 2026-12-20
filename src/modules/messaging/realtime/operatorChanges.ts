@@ -1,5 +1,5 @@
 // One CFS process, one set of callbacks per tournament. Only a wake-up crosses this boundary.
-// CMX has no permission to receive the mutation queue that the TMX room replays.
+// The thin client has no permission to receive the mutation queue that the TMX room replays.
 type Listener = () => void;
 const rooms = new Map<string, Set<Listener>>();
 
