@@ -1,5 +1,26 @@
 # Changelog
 
+## [5.5.0](https://github.com/CourtHive/competition-factory-server/compare/v5.4.0...v5.5.0) (2026-12-20)
+
+
+### Features
+
+* **sharding:** drift sentinel, quarantine fence and operator surface ([#1475](https://github.com/CourtHive/competition-factory-server/issues/1475)) ([99d0507](https://github.com/CourtHive/competition-factory-server/commit/99d0507446288daa6b1c46c047fcf4acce498d1a))
+* **sharding:** operator script to opt a tournament in, check it and revert it, and the switch-on runbook ([#1472](https://github.com/CourtHive/competition-factory-server/issues/1472)) ([787ddf1](https://github.com/CourtHive/competition-factory-server/commit/787ddf16978d7cb77f46a79db552886736151f7f))
+* **sharding:** partial-save counters on the admin surface; runbook covers the drift sentinel ([#1476](https://github.com/CourtHive/competition-factory-server/issues/1476)) ([aef24f7](https://github.com/CourtHive/competition-factory-server/commit/aef24f7b279caa5d9fed6b81dd6fe3645fbc37fa))
+* **storage:** let the locked mutation fetch reuse revision-validated shard bodies ([#1477](https://github.com/CourtHive/competition-factory-server/issues/1477)) ([ddb5020](https://github.com/CourtHive/competition-factory-server/commit/ddb5020613f2ff328aaf106b6b6c1c8a59eb5c10))
+* **storage:** shard body cache on by default at 64 MiB per worker ([#1471](https://github.com/CourtHive/competition-factory-server/issues/1471)) ([b735daa](https://github.com/CourtHive/competition-factory-server/commit/b735daabce038fd914d08d5ab60a6014ef947633))
+* **storage:** shard cache gauges: bytes, evictions by cause, hit ratio, cold penalty per lifecycle class ([#1470](https://github.com/CourtHive/competition-factory-server/issues/1470)) ([621c534](https://github.com/CourtHive/competition-factory-server/commit/621c53486666d2f811df77ec831039f0dd46e851))
+* **telemetry:** tournament profile builder with placement recommendations ([#1474](https://github.com/CourtHive/competition-factory-server/issues/1474)) ([6a37acc](https://github.com/CourtHive/competition-factory-server/commit/6a37acc2f462fc501e2ee385cc2984cec97bfea2))
+
+
+### Bug Fixes
+
+* **deps:** update @courthive/i18n to 0.13.5 ([#1483](https://github.com/CourtHive/competition-factory-server/issues/1483)) ([55003e7](https://github.com/CourtHive/competition-factory-server/commit/55003e793b5a32f173080ddf755a68429e1f85d4))
+* **deps:** update competition-factory to 8.6.0 ([#1482](https://github.com/CourtHive/competition-factory-server/issues/1482)) ([e9b7bdb](https://github.com/CourtHive/competition-factory-server/commit/e9b7bdb98d00b6e0ede43a870eb8f2e4ed9025fe))
+* **projection:** build the tournaments row with the factory's projected builder when present ([#1479](https://github.com/CourtHive/competition-factory-server/issues/1479)) ([b940392](https://github.com/CourtHive/competition-factory-server/commit/b940392bdf29bdace2447f3b49bbe519cede26c6))
+* **sync:** mutation mirror rows commit with the command and carry its identity upstream ([#1473](https://github.com/CourtHive/competition-factory-server/issues/1473)) ([c89f64e](https://github.com/CourtHive/competition-factory-server/commit/c89f64eed9c362efb7232cf39cbdfe5279a41225))
+
 ## [5.4.0](https://github.com/CourtHive/competition-factory-server/compare/v5.3.0...v5.4.0) (2026-12-18)
 
 
