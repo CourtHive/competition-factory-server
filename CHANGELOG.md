@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.6.0](https://github.com/CourtHive/competition-factory-server/compare/v5.5.0...v5.6.0) (2026-12-20)
+
+
+### Features
+
+* **operator:** thin-client desk endpoints for check-in, courts, calls, attendance and scorers ([#1486](https://github.com/CourtHive/competition-factory-server/issues/1486)) ([9450c41](https://github.com/CourtHive/competition-factory-server/commit/9450c41cf41ae9f56fd4f7905dce52e0398ed070))
+
 ## [5.5.0](https://github.com/CourtHive/competition-factory-server/compare/v5.4.0...v5.5.0) (2026-12-20)
 
 
