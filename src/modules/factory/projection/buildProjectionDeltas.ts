@@ -57,7 +57,7 @@ type MatchUpRowContext = readModel.MatchUpRowContext;
 // same one keeps this producer byte-identical to cast(). A factory without it has no such columns,
 // so `tournamentRow` is already the whole row there. Read from the toolkit by name, not
 // destructured, so this compiles against either.
-type TournamentRowBuilder = (record: any) => Record<string, unknown>;
+type TournamentRowBuilder = (record: any) => ReturnType<typeof tournamentRow>;
 const projectTournamentRow: TournamentRowBuilder =
   (readModel as unknown as { projectedTournamentRow?: TournamentRowBuilder }).projectedTournamentRow ?? tournamentRow;
 
