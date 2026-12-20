@@ -1,3 +1,5 @@
+import { resolveSocketIoRedisAdapterSettings } from 'src/config/app/realtime';
+import { notifyOperators } from './operatorChanges';
 import { Injectable, Logger } from '@nestjs/common';
 
 import type { Namespace, Server, Socket } from 'socket.io';
@@ -12,6 +14,9 @@ import type {
 
 /** How long a presence read waits for other processes before answering with this process's sockets. */
 export const PRESENCE_READ_TIMEOUT_MS = 3_000;
+
+// Socket.IO serverSideEmit only reaches other servers. Never send the mutation payload to this channel.
+const OPERATOR_CHANGED = 'operator:tournament-changed';
 
 type PresenceSocket = { id: string; data: any };
 
@@ -44,7 +49,27 @@ export class SocketIoRealtimeAdapter implements RealtimePublisher, RealtimePrese
   private readonly namespaces = new Map<RealtimeNamespace, Namespace>();
   private readonly droppedCounts = new Map<RealtimeNamespace, number>();
 
+  private readonly clustered = resolveSocketIoRedisAdapterSettings().enabled;
+  private readonly receiveOperatorChange = (id: unknown) => {
+    if (typeof id === 'string') notifyOperators(id);
+  };
+
+  wakeOperatorPeers(tournamentId: string): void {
+    if (!this.clustered) return;
+    const namespace = this.namespaces.get('tmx');
+    if (!namespace) return this.logger.warn('Operator change missed before transport was ready');
+    try {
+      namespace.serverSideEmit(OPERATOR_CHANGED, tournamentId);
+    } catch {
+      this.logger.warn('Operator change could not reach other workers. Desks will refresh on their next read.');
+    }
+  }
+
   bind(namespace: RealtimeNamespace, server: Server | Namespace): void {
+    if (namespace === 'tmx' && this.clustered) {
+      this.namespaces.get(namespace)?.off(OPERATOR_CHANGED, this.receiveOperatorChange);
+      (server as Namespace).on(OPERATOR_CHANGED, this.receiveOperatorChange);
+    }
     this.namespaces.set(namespace, server as Namespace);
     this.logger.log(`[realtime] /${namespace} bound`);
   }

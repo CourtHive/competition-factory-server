@@ -37,6 +37,9 @@ export interface PublishOptions {
 }
 
 export interface RealtimePublisher {
+  /** Server-only invalidation. The receiving worker rechecks permissions before notifying its local streams. */
+  wakeOperatorPeers?(tournamentId: string): void;
+
   /**
    * Deliver `event` with `payload` to every connection subscribed to
    * `channel`. Fire-and-forget. Returns false when the transport could not

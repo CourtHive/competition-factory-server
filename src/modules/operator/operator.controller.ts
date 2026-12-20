@@ -5,6 +5,7 @@ import { optionsRequest, placementRequest } from './placement';
 import { checkInRequest } from './checkInRequest';
 import { scoreRequest } from './scoreRequest';
 import { streamChanges } from './changes';
+import { callRequest } from './dispatch';
 import type { Response } from 'express';
 import {
   Body,
@@ -64,6 +65,13 @@ export class OperatorController {
   @Header('Cache-Control', 'no-store')
   options(@Body() body: unknown, @UserCtx() user?: UserContext) {
     return this.matches.placementOptions(optionsRequest(body), user);
+  }
+
+  @Post('call')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  call(@Body() body: unknown, @UserCtx() user?: UserContext) {
+    return this.matches.call(callRequest(body), user);
   }
 
   @Post('place')

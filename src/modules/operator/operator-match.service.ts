@@ -1,5 +1,6 @@
 import { operatorPostcondition, operatorPrecondition, scoreRequest } from './scoreRequest';
 import { MutationAuthorizationService } from '../factory/mutation-authorization.service';
+import { callMethod, dispatchState, requireReady, type callRequest } from './dispatch';
 import { stampPresenceAttestations } from '../messaging/tmx/stampOperatorAttribution';
 import type { UserContext } from '../account/auth/decorators/user-context.decorator';
 import { enrichTargetFromRecord } from '../factory/helpers/resolveMutationTarget';
@@ -64,7 +65,7 @@ export class OperatorMatchService {
     if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
     const result = await this.storage.fetchTournamentRecords({ tournamentId: ids.tournamentId, captureRevision: true });
     const record = result.tournamentRecords?.[ids.tournamentId];
-    const { audience, canCheckIn, canPlace } = await this.authorize(ids, user, record, true);
+    const { audience, canCheckIn, canPlace, canCall } = await this.authorize(ids, user, record, true);
     footprintLocality?.observeAccess({
       kind: 'read',
       route: 'operator',
@@ -73,7 +74,7 @@ export class OperatorMatchService {
       eligible: false, // The operator DTO requires the full record.
       version: recordRevision(record),
     });
-    const placement = canPlace ? { canPlace: true } : {};
+    const placement = { ...(canPlace && { canPlace: true }), ...(canCall && { dispatch: dispatchState(ids, record) }) };
     if (!canCheckIn) return { ...this.matchDto(ids, record, audience), ...placement };
     const detail = this.matchDto(ids, record, audience, true);
     const { checkInAllowed, ...match } = detail.match;
@@ -141,7 +142,7 @@ export class OperatorMatchService {
         actor: user.userId,
       })) === null;
     // The list covers all courts. A court-specific grant must never reveal the other options.
-    const canPlace =
+    const scheduleAccess = async (method: string) =>
       includeOptional &&
       rows.some(
         (row) =>
@@ -151,17 +152,19 @@ export class OperatorMatchService {
           isWithinWindow(row) &&
           isEvaluableScope(row.scope) &&
           isTournamentWide(row.scope) &&
-          grantCoversMethod(row.capability, placementMethod),
+          grantCoversMethod(row.capability, method),
       ) &&
       (await this.authorization.gate({
         officialScoringProvider: provider,
         userContext: user,
         tournamentIds: [ids.tournamentId],
-        requestedMethods: [placementMethod],
-        methods: [{ method: placementMethod, params: ids }],
+        requestedMethods: [method],
+        methods: [{ method: method, params: ids }],
         actor: user.userId,
       })) === null;
-    return { audience, canCheckIn, canPlace } as const;
+    const canPlace = await scheduleAccess(placementMethod);
+    const canCall = await scheduleAccess(callMethod);
+    return { audience, canCheckIn, canPlace, canCall } as const;
   }
 
   private async placementAccess(target: MatchIds, user: UserContext, record) {
@@ -175,6 +178,49 @@ export class OperatorMatchService {
     const record = result.tournamentRecords?.[target.tournamentId];
     await this.placementAccess(target, user, record);
     return placementOptions(target, record, proposedTime);
+  }
+
+  async call(command: ReturnType<typeof callRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const { target, revision, commandId } = command;
+    const { tournamentId } = target;
+    const ensureAccess = async (record) => {
+      if (!(await this.authorize(target, user, record, true)).canCall) throw new ForbiddenException();
+    };
+    const snapshot = await this.storage.fetchTournamentRecords({ tournamentId });
+    await ensureAccess(snapshot.tournamentRecords?.[tournamentId]);
+    const params = { ...target, calledAt: new Date().toISOString() };
+    const receipt = await this.delivery.commit({
+      tournamentIds: [tournamentId],
+      methods: [{ method: callMethod, params }],
+      rollbackOnError: true,
+      commandId,
+      commandActor: user.userId,
+      userId: user.userId,
+      userEmail: user.email,
+      source: 'api',
+      serverStamped: true,
+      // Bind retries to the reviewed action. The server clock changes between requests.
+      commandFingerprint: commandFingerprint({
+        tournamentId,
+        methods: [{ kind: 'operator-call', target, revision }],
+        rollbackOnError: true,
+      }),
+      [operatorPrecondition]: async (records) => {
+        const record = records[tournamentId];
+        await ensureAccess(record);
+        const now = Date.now();
+        requireReady(command, record, now);
+        params.calledAt = new Date(now).toISOString();
+      },
+      [operatorPostcondition]: (records) => {
+        if (dispatchState(target, records[tournamentId]).calledAt !== params.calledAt)
+          throw new ConflictException('Call not recorded');
+      },
+    });
+    if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Call refused');
+    if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
+    return { commandId, accepted: true };
   }
 
   async place(command: ReturnType<typeof placementRequest>, user?: UserContext) {

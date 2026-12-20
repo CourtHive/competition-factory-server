@@ -92,8 +92,15 @@ export function resultFieldsOf(matchUp: any): any {
     slim.score = { scoreStringSide1: matchUp.score.scoreStringSide1, scoreStringSide2: matchUp.score.scoreStringSide2 };
   }
   if (matchUp.schedule) {
-    const { scheduledDate: date, scheduledTime, courtOrder, courtId, venueId: scheduledVenueId } = matchUp.schedule;
-    slim.schedule = { scheduledDate: date, scheduledTime, courtOrder, courtId, venueId: scheduledVenueId };
+    const {
+      scheduledDate: date,
+      scheduledTime,
+      calledAt,
+      courtOrder,
+      courtId,
+      venueId: scheduledVenueId,
+    } = matchUp.schedule;
+    slim.schedule = { scheduledDate: date, scheduledTime, calledAt, courtOrder, courtId, venueId: scheduledVenueId };
   }
   if (Array.isArray(matchUp.timeItems)) {
     const items = matchUp.timeItems
