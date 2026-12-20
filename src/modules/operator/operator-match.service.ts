@@ -17,6 +17,7 @@ import { recordRevision } from 'src/storage/postgres/recordRevision';
 import asyncGlobalState from '../factory/engines/asyncGlobalState';
 import { checkInMethod, checkInRequest } from './checkInRequest';
 import { queryEngine } from '../factory/engines/queryEngine';
+import { OperatorReadBatch } from './operatorReadBatch';
 import { matchPresence } from './matchPresence';
 import type { MatchIds } from './matchRequest';
 import {
@@ -46,6 +47,8 @@ import {
 
 @Injectable()
 export class OperatorMatchService {
+  private readonly reads = new OperatorReadBatch();
+
   constructor(
     private readonly delivery: FactoryHttpDelivery,
     private readonly storage: TournamentStorageService,
@@ -63,7 +66,7 @@ export class OperatorMatchService {
 
   async read(ids: MatchIds, user?: UserContext) {
     if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
-    const result = await this.storage.fetchTournamentRecords({ tournamentId: ids.tournamentId, captureRevision: true });
+    const result = await this.reads.snapshot(this.storage, ids.tournamentId);
     const record = result.tournamentRecords?.[ids.tournamentId];
     const { audience, canCheckIn, canPlace, canCall } = await this.authorize(ids, user, record, true);
     footprintLocality?.observeAccess({
@@ -366,7 +369,7 @@ export class OperatorMatchService {
     const revision = recordRevision(record);
     if (!revision) throw new ServiceUnavailableException('Revision unavailable');
     return asyncGlobalState.runWithInstanceState(() => {
-      // Without a copy (P67), like the mutation path: the record was parsed from its own row for this request.
+      // Read-only query. Desks can share the input snapshot, never the engine state or the operator response.
       if (loadFetchedRecords({ [ids.tournamentId]: record }).error) throw new ServiceUnavailableException();
       const reply = queryEngine.matchUpActions({
         ...ids,
