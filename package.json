@@ -2,7 +2,7 @@
   "name": "competition-factory-server",
   "packageManager": "pnpm@12.29.0",
   "private": true,
-  "version": "5.4.0",
+  "version": "5.5.0",
   "description": "Server side factory mutations",
   "license": "MIT",
   "engines": {
