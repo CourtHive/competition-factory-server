@@ -1,8 +1,28 @@
-import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
-import { observeQueueRead } from 'src/modules/telemetry/footprintLocalityQueue';
-import { loadFetchedRecords } from '../../helpers/loadFetchedRecords';
-import { operatorScorePrecondition } from '../../../operator/scoreRequest';
 import { scheduleDrawIntegrityScan, snapshotTouchedDraws } from '../../helpers/executionQueueIntegrity';
+import { operatorPostcondition, operatorScorePrecondition } from '../../../operator/scoreRequest';
+import { createDeltaBuffer, withDrawChangeFlattens } from '../../projection/deltaBuffer';
+import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
+import { observeQueueRead } from 'src/modules/telemetry/footprintLocalityQueue';
+import { documentRequests } from '../../projection/participantDocumentRequests';
+import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
+import { buildProjectionDeltas } from '../../projection/buildProjectionDeltas';
+import { tournamentEngineAsync, factoryConstants } from 'competition-factory';
+import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
+import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
+import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
+import { runDurableCommand } from 'src/storage/postgres/commandReceipts';
+import { withoutRecoveryData } from '../../helpers/withoutRecoveryData';
+import { refusedAsRolledBack } from '../../helpers/refusedAsRolledBack';
+import { refusedTestDataMethods } from '../../helpers/testDataMethods';
+import { loadFetchedRecords } from '../../helpers/loadFetchedRecords';
+import { getMutationEngine } from '../../engines/getMutationEngine';
+import { withTournamentLock } from 'src/services/tournamentMutex';
+import { FENCED_BY_NEWER_OWNER } from 'src/common/constants/app';
+import { drawIntegrityMode } from '../../helpers/drawIntegrity';
+import { warmEventDataCache } from './warmEventDataCache';
+import { newWriteScope } from '../../helpers/writeScope';
+import { withoutReportedNoOps } from './presenceNoOps';
 import {
   captureShardShadow,
   physicalShadowTransaction,
@@ -16,26 +36,6 @@ import {
   partialShardMutationsEnabled,
   recordPartialSaveEvidence,
 } from '../../helpers/executionQueuePartial';
-import { documentRequests } from '../../projection/participantDocumentRequests';
-import { HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { runWithRequestContext } from 'src/modules/factory/engines/requestContext';
-import { deltaMode, intentsByTournament } from '../../projection/deltaRequests';
-import { buildProjectionDeltas } from '../../projection/buildProjectionDeltas';
-import { tournamentEngineAsync, factoryConstants } from 'competition-factory';
-import { afterCommandCommit } from 'src/storage/postgres/commandTransaction';
-import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
-import { runDurableCommand } from 'src/storage/postgres/commandReceipts';
-import { withoutRecoveryData } from '../../helpers/withoutRecoveryData';
-import { refusedAsRolledBack } from '../../helpers/refusedAsRolledBack';
-import { refusedTestDataMethods } from '../../helpers/testDataMethods';
-import { withoutReportedNoOps } from './presenceNoOps';
-import { getMutationEngine } from '../../engines/getMutationEngine';
-import { withTournamentLock } from 'src/services/tournamentMutex';
-import { FENCED_BY_NEWER_OWNER } from 'src/common/constants/app';
-import { createDeltaBuffer, withDrawChangeFlattens } from '../../projection/deltaBuffer';
-import { drawIntegrityMode } from '../../helpers/drawIntegrity';
-import { warmEventDataCache } from './warmEventDataCache';
-import { newWriteScope } from '../../helpers/writeScope';
 
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
@@ -232,6 +232,8 @@ export async function executionQueue(
             const mutatedTournamentRecords: any = asyncGlobalState.getTournamentRecords();
 
             if (innerResult.success) {
+              // A successful method can have skipped its target. Refuse before persisting or broadcasting.
+              payload[operatorPostcondition]?.(mutatedTournamentRecords);
               const updateResult: any = await saveMutated(
                 storage,
                 partial,

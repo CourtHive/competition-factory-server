@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 
 // Only server-created commands can attach an assertion executed after the locked read.
 export const operatorPrecondition = Symbol('operatorPrecondition');
+export const operatorPostcondition = Symbol('operatorPostcondition');
 export const operatorScorePrecondition = operatorPrecondition;
 const shortText = (value: unknown, max: number) => typeof value === 'string' && value.length <= max;
 // A reason a side gave, keyed by side number, as the engine stores it. The positional array is not accepted.

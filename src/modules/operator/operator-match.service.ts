@@ -1,3 +1,4 @@
+import { operatorPostcondition, operatorPrecondition, scoreRequest } from './scoreRequest';
 import { MutationAuthorizationService } from '../factory/mutation-authorization.service';
 import { stampPresenceAttestations } from '../messaging/tmx/stampOperatorAttribution';
 import type { UserContext } from '../account/auth/decorators/user-context.decorator';
@@ -12,12 +13,19 @@ import { loadFetchedRecords } from '../factory/helpers/loadFetchedRecords';
 import { commandFingerprint } from 'src/storage/postgres/commandReceipts';
 import { isLiveScoringGrant } from '../factory/helpers/liveScoringGrant';
 import { recordRevision } from 'src/storage/postgres/recordRevision';
-import { operatorPrecondition, scoreRequest } from './scoreRequest';
 import asyncGlobalState from '../factory/engines/asyncGlobalState';
 import { checkInMethod, checkInRequest } from './checkInRequest';
 import { queryEngine } from '../factory/engines/queryEngine';
 import { matchPresence } from './matchPresence';
 import type { MatchIds } from './matchRequest';
+import {
+  optionsRequest,
+  placementMethod,
+  placementOptions,
+  placementRequest,
+  requireOpenSlot,
+  requirePlaced,
+} from './placement';
 import {
   ConflictException,
   ForbiddenException,
@@ -29,6 +37,7 @@ import {
 import {
   grantCoversMethod,
   isEvaluableScope,
+  isTournamentWide,
   isWithinWindow,
   isTargetInScope,
   requiredTargetFields,
@@ -55,7 +64,7 @@ export class OperatorMatchService {
     if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
     const result = await this.storage.fetchTournamentRecords({ tournamentId: ids.tournamentId, captureRevision: true });
     const record = result.tournamentRecords?.[ids.tournamentId];
-    const { audience, canCheckIn } = await this.authorize(ids, user, record, true);
+    const { audience, canCheckIn, canPlace } = await this.authorize(ids, user, record, true);
     footprintLocality?.observeAccess({
       kind: 'read',
       route: 'operator',
@@ -64,10 +73,11 @@ export class OperatorMatchService {
       eligible: false, // The operator DTO requires the full record.
       version: recordRevision(record),
     });
-    if (!canCheckIn) return this.matchDto(ids, record, audience);
+    const placement = canPlace ? { canPlace: true } : {};
+    if (!canCheckIn) return { ...this.matchDto(ids, record, audience), ...placement };
     const detail = this.matchDto(ids, record, audience, true);
     const { checkInAllowed, ...match } = detail.match;
-    return { ...detail, match, presence: { ...matchPresence(ids, record, user.userId), checkInAllowed } };
+    return { ...detail, ...placement, match, presence: { ...matchPresence(ids, record, user.userId), checkInAllowed } };
   }
 
   private async evaluate(ids: MatchIds, user: UserContext, record) {
@@ -75,7 +85,7 @@ export class OperatorMatchService {
     return this.matchDto(ids, record, audience);
   }
 
-  private async authorize(ids: MatchIds, user: UserContext, record, includeCheckIn = false) {
+  private async authorize(ids: MatchIds, user: UserContext, record, includeOptional = false) {
     const provider = sessionProviderId(user);
     if (
       !provider ||
@@ -109,7 +119,7 @@ export class OperatorMatchService {
     const audience = isProviderAdministrator(user, provider) ? 'director' : 'recorder';
     // A score grant never confers the right to see or change individual presence.
     const checkInCovered =
-      includeCheckIn &&
+      includeOptional &&
       rows.some(
         (grant) =>
           grant.userId === user.userId &&
@@ -130,7 +140,85 @@ export class OperatorMatchService {
         methods: [{ method: checkInMethod, params: ids }],
         actor: user.userId,
       })) === null;
-    return { audience, canCheckIn } as const;
+    // The list covers all courts. A court-specific grant must never reveal the other options.
+    const canPlace =
+      includeOptional &&
+      rows.some(
+        (row) =>
+          row.userId === user.userId &&
+          row.providerId === provider &&
+          row.tournamentId === ids.tournamentId &&
+          isWithinWindow(row) &&
+          isEvaluableScope(row.scope) &&
+          isTournamentWide(row.scope) &&
+          grantCoversMethod(row.capability, placementMethod),
+      ) &&
+      (await this.authorization.gate({
+        officialScoringProvider: provider,
+        userContext: user,
+        tournamentIds: [ids.tournamentId],
+        requestedMethods: [placementMethod],
+        methods: [{ method: placementMethod, params: ids }],
+        actor: user.userId,
+      })) === null;
+    return { audience, canCheckIn, canPlace } as const;
+  }
+
+  private async placementAccess(target: MatchIds, user: UserContext, record) {
+    const { canPlace } = await this.authorize(target, user, record, true);
+    if (!canPlace) throw new ForbiddenException();
+  }
+
+  async placementOptions({ target, proposedTime }: ReturnType<typeof optionsRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const result = await this.storage.fetchTournamentRecords({ tournamentId: target.tournamentId });
+    const record = result.tournamentRecords?.[target.tournamentId];
+    await this.placementAccess(target, user, record);
+    return placementOptions(target, record, proposedTime);
+  }
+
+  async place(command: ReturnType<typeof placementRequest>, user?: UserContext) {
+    if (!user?.userId || user.apiKey || !sessionProviderId(user)) throw new ForbiddenException();
+    const { target, schedule, commandId, timeZone } = command;
+    const { tournamentId } = target;
+    const snapshot = await this.storage.fetchTournamentRecords({ tournamentId });
+    await this.placementAccess(target, user, snapshot.tournamentRecords?.[tournamentId]);
+    const methods = [
+      {
+        method: placementMethod,
+        params: {
+          ...target,
+          schedule,
+          proConflictDetection: true,
+          errorOnAnachronism: true,
+          errorOnUnknownAttributes: true,
+        },
+      },
+    ];
+    const receipt = await this.delivery.commit({
+      tournamentIds: [tournamentId],
+      methods,
+      rollbackOnError: true,
+      commandId,
+      commandActor: user.userId,
+      userId: user.userId,
+      userEmail: user.email,
+      source: 'api',
+      serverStamped: true,
+      commandFingerprint: commandFingerprint({
+        tournamentId,
+        methods: [{ kind: 'operator-first-placement', timeZone }, ...methods],
+        rollbackOnError: true,
+      }),
+      [operatorPrecondition]: async (records) => {
+        await this.placementAccess(target, user, records[tournamentId]);
+        requireOpenSlot(command, records[tournamentId]);
+      },
+      [operatorPostcondition]: (records) => requirePlaced(command, records[tournamentId]),
+    });
+    if (receipt?.error && !receipt.retryable && !receipt.fenced) throw new ConflictException('Placement refused');
+    if (!receipt?.success || !receipt.durableReceipt) throw new ServiceUnavailableException();
+    return { commandId, accepted: true };
   }
 
   async checkIn(command: ReturnType<typeof checkInRequest>, user?: UserContext) {
