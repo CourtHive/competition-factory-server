@@ -58,9 +58,8 @@ export class TournamentTokenController {
 
   /**
    * POST /auth/provider-scoring-token — mint a `provider`-audience relay token
-   * so a provider's own client app (e.g. IONSport) can be a score-relay client.
-   * Same provider API-key + ownership gate as /auth/tracker-token; scoped to one
-   * tournament and carrying the provider-attested scorer identity.
+   * for either a provider-attested scorer or the provider's own scoreboard
+   * feed. Both are scoped to one tournament.
    */
   @Post('provider-scoring-token')
   @HttpCode(HttpStatus.OK)
@@ -74,6 +73,8 @@ export class TournamentTokenController {
       {
         tournamentId: body.tournamentId,
         personId: body.personId,
+        providerFeed: body.providerFeed,
+        matchUpIds: body.matchUpIds,
         displayName: body.displayName,
         verified: body.verified,
         ttlSeconds: body.ttlSeconds,
