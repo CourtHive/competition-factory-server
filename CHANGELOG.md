@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.7.0](https://github.com/CourtHive/competition-factory-server/compare/v5.6.0...v5.7.0) (2026-12-21)
+
+
+### Features
+
+* **auth:** authorize tournament provider feeds with a signed match roster ([#1492](https://github.com/CourtHive/competition-factory-server/issues/1492)) ([fdd4f4d](https://github.com/CourtHive/competition-factory-server/commit/fdd4f4dd56dc3d19ba43aba557e2631d2483e2bf))
+
 ## [5.6.0](https://github.com/CourtHive/competition-factory-server/compare/v5.5.0...v5.6.0) (2026-12-20)
 
 
