@@ -39,7 +39,15 @@ Because the AuthModule registers a global `signOptions.expiresIn` (`JWT_VALIDITY
 
 ## `POST /auth/provider-scoring-token` — `provider`-aud tokens
 
-`mintProviderScoringToken` mints a `provider`-audience relay token so a provider's own client app (e.g. IONSport) can be a first-class score-relay client. Same provider API-key + ownership gate as `/auth/tracker-token`, scoped to a single tournament. It additionally requires a `personId` and carries the provider-attested scorer identity so TMX classifies and nominates it like any HiveID scorer:
+An organization can publish full scoreboard snapshots for its tournament without registering individual users. Its backend authenticates as the owning provider and requests a roster. A superadmin can authorize the same flow.
+
+```json
+{ "tournamentId": "tournament-1", "providerFeed": true, "matchUpIds": ["match-1", "match-2"] }
+```
+
+CFS checks each ID against the tournament draw and signs the roster and organization name. Omit `personId`, `displayName` and `verified`. Request up to 96 unique IDs and 4096 bytes of roster JSON per token. Request additional batches for larger tournaments or new matches. Send snapshots over the relay's `/crowd` socket when snapshot intake is enabled. Each match may have one active organization feed. TMX requires a separate promotion before the feed appears live. This grants no official scoring authority.
+
+For an individual scorer, omit `providerFeed` and `matchUpIds` and provide the canonical `personId`. The token carries the provider-attested scorer identity.
 
 ```json
 {
@@ -63,7 +71,7 @@ Because the AuthModule registers a global `signOptions.expiresIn` (`JWT_VALIDITY
   </thead>
   <tbody>
     <tr><td><code>POST /auth/tracker-token</code></td><td><code>score</code></td><td>SCORE/SUPER_ADMIN + tournament ownership</td><td>single tournament; 60–28800s (default 3600)</td></tr>
-    <tr><td><code>POST /auth/provider-scoring-token</code></td><td><code>provider</code></td><td>SCORE/SUPER_ADMIN + tournament ownership + personId</td><td>single tournament; 60–28800s (default 3600)</td></tr>
+    <tr><td><code>POST /auth/provider-scoring-token</code></td><td><code>provider</code></td><td>Tournament ownership and a scorer identity or provider roster</td><td>single tournament, 60–28800s (default 3600)</td></tr>
   </tbody>
 </table>
 

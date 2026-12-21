@@ -274,6 +274,60 @@ describe('TrackerTokenService', () => {
   });
 
   describe('mintProviderScoringToken', () => {
+    const batch = { tournamentId: TOURNAMENT_ID, providerFeed: true, matchUpIds: ['m1', 'tie'] };
+    function roster() {
+      mockTournamentStorage.fetchTournamentRecords.mockResolvedValue({
+        tournamentRecords: {
+          [TOURNAMENT_ID]: {
+            ...ownedTournament,
+            events: [
+              {
+                drawDefinitions: [
+                  { structures: [{ matchUps: [{ matchUpId: 'm1', tieMatchUps: [{ matchUpId: 'tie' }] }] }] },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    }
+
+    it('signs an owning provider roster with no impersonated or verified person', async () => {
+      roster();
+      for (const ctx of [makeContext(), makeContext({ isSuperAdmin: true, providerRoles: {} })]) {
+        const result = await service.mintProviderScoringToken(batch, {}, ctx);
+        const claims = await mockJwtService.verifyAsync(result.token);
+        expect(claims).toMatchObject({
+          ...batch,
+          sub: 'provider:' + PROVIDER_ID,
+          aud: 'provider',
+          providerId: PROVIDER_ID,
+        });
+        expect(claims.personId).toBeUndefined();
+        expect(claims.email_verified).toBeUndefined();
+      }
+    });
+
+    it('rejects non-members, mixed identities, overlarge batches and conflicting scope', async () => {
+      roster();
+      for (const changes of [
+        { matchUpIds: ['other'] },
+        { matchUpIds: [] },
+        { matchUpIds: ['m1', 'm1'] },
+        { matchUpIds: Array.from({ length: 97 }, (_, i) => 'm' + i) },
+        { personId: 'p' },
+        { verified: true },
+        { displayName: 'official' },
+      ]) {
+        await expect(service.mintProviderScoringToken({ ...batch, ...changes }, {}, makeContext())).rejects.toThrow(
+          BadRequestException,
+        );
+      }
+      for (const ctx of [undefined, makeContext({ actingProviderId: 'other' }), makeContext({ providerRoles: {} })]) {
+        await expect(service.mintProviderScoringToken(batch, {}, ctx)).rejects.toThrow(ForbiddenException);
+      }
+    });
+
     it('mints a provider-audience token carrying the scorer identity + scope', async () => {
       const result = await service.mintProviderScoringToken(
         { tournamentId: TOURNAMENT_ID, personId: 'person-1', displayName: 'Ivy ION', verified: true, ttlSeconds: 3600 },
