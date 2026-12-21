@@ -25,6 +25,7 @@ import type { UserContext } from 'src/modules/account/auth/decorators/user-conte
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { sessionProviderId } from 'src/modules/factory/helpers/actingProviderScope';
 import { canMutateTournament } from '../factory/helpers/checkTournamentAccess';
+import { providerFeedClaims } from './providerFeedClaims';
 
 const DEFAULT_TTL_SECONDS = 3600;
 const MIN_TTL_SECONDS = 60;
@@ -46,7 +47,9 @@ export interface MintTrackerTokenResult {
 export interface MintProviderScoringTokenParams {
   tournamentId: string;
   /** Canonical Person id of the scorer the provider is attesting. */
-  personId: string;
+  personId?: string;
+  providerFeed?: boolean;
+  matchUpIds?: string[];
   displayName?: string;
   /** Provider attests the scorer is verified (gates TMX nomination). */
   verified?: boolean;
@@ -158,11 +161,9 @@ export class TrackerTokenService {
   }
 
   /**
-   * Mint a `provider`-audience relay token so a provider's own client app
-   * (e.g. IONSport) can be a first-class score-relay client. The token is
-   * scoped to a single tournament (the relay enforces that scope from the
-   * `tournamentId` claim with no DB lookup) and carries the provider-attested
-   * scorer identity so TMX classifies + nominates it like any HiveID scorer.
+   * A provider token represents an individual scorer or an organization feed
+   * with an explicit roster. The relay enforces signed scope without a CFS
+   * lookup for each score change.
    */
   async mintProviderScoringToken(
     params: MintProviderScoringTokenParams,
@@ -171,8 +172,10 @@ export class TrackerTokenService {
   ): Promise<MintTrackerTokenResult> {
     const tournamentId = params.tournamentId?.trim();
     if (!tournamentId) throw new BadRequestException('tournamentId is required');
-    const personId = params.personId?.trim();
-    if (!personId) throw new BadRequestException('personId is required');
+    const feed = params.providerFeed === true;
+    const personId = typeof params.personId === 'string' ? params.personId.trim() : undefined;
+    if (!feed && !personId) throw new BadRequestException('personId is required');
+    if (!feed && params.matchUpIds !== undefined) throw new BadRequestException('matchUpIds requires providerFeed');
 
     const ttlSeconds = this.clampTtl(params.ttlSeconds);
 
@@ -196,9 +199,9 @@ export class TrackerTokenService {
         sub,
         tournamentId,
         providerId,
-        personId,
-        displayName: params.displayName,
-        email_verified: params.verified === true,
+        ...(feed
+          ? providerFeedClaims(params, tournament, userContext)
+          : { personId, displayName: params.displayName, email_verified: params.verified === true }),
         iat: now,
       },
       audience: 'provider',

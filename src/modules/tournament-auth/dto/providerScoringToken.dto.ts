@@ -4,8 +4,16 @@ export class ProviderScoringTokenDto {
   @ApiProperty({ description: 'Tournament the minted token will be scoped to.' })
   tournamentId: string = '';
 
-  @ApiProperty({ description: 'Canonical Person id of the scorer the provider is attesting.' })
-  personId: string = '';
+  @ApiPropertyOptional({ description: 'Canonical scorer Person id. Required unless providerFeed is true.' })
+  personId?: string;
+
+  @ApiPropertyOptional({ description: 'Authorize an organization feed without a personal identity.' })
+  providerFeed?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Existing tournament matchUps for this feed. Request additional batches as needed.',
+  })
+  matchUpIds?: string[];
 
   @ApiPropertyOptional({ description: 'Cached display name for the scorer.' })
   displayName?: string;
