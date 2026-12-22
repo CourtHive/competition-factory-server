@@ -71,7 +71,7 @@
     "@socket.io/redis-streams-adapter": "0.3.1",
     "bcryptjs": "3.0.3",
     "body-parser": "2.4.0",
-    "cache-manager": "7.2.9",
+    "cache-manager": "7.2.12",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.0",
     "competition-factory": "8.6.0",
