@@ -124,7 +124,7 @@
     "source-map-support": "0.5.21",
     "storybook": "^11.0.0",
     "supertest": "7.3.2",
-    "ts-loader": "9.6.2",
+    "ts-loader": "10.0.0",
     "typescript": "6.0.3",
     "typescript7": "npm:typescript@7.1.2",
     "unplugin-swc": "^2.0.0",
