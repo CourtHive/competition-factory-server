@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.7.2](https://github.com/CourtHive/competition-factory-server/compare/v5.7.1...v5.7.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps:** update competition-factory to 8.7.1 ([#1508](https://github.com/CourtHive/competition-factory-server/issues/1508)) ([5c1fff2](https://github.com/CourtHive/competition-factory-server/commit/5c1fff20f93d66331bf03a7c684759f656431224))
+
 ## [5.7.1](https://github.com/CourtHive/competition-factory-server/compare/v5.7.0...v5.7.1) (2026-12-25)
 
 
