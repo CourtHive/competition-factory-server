@@ -107,6 +107,23 @@ An authorized administrator or assigned scorer can still use ordinary CFS scorin
 a court-level grant, while this catalogue omits the tournament. Named operator match and score calls require a
 live grant covering the particular match.
 
+`POST /operator/changes` is a short event stream for one tournament. It carries no data: a `changed` frame tells the
+desk to read again, and every read is authorized on its own. Before each frame CFS checks the caller's access
+again, and a caller who no longer has it gets the stream closed instead. Three things wake a stream:
+
+- a mutation of the tournament committed by any CFS process;
+- the read-model service reporting that it has applied the tournament's changes (`projection_applied`), so a desk
+  that reads its day there finds the change when it rereads;
+- a scoring grant or an assignment of the tournament being created, changed or removed, and a provider membership
+  being removed or its role changed (`operator_access_changed`, raised by triggers from migration 084), so a desk
+  whose access was removed is closed at once.
+
+The last two reach CFS as Postgres notifications. Each process serving the operator routes keeps one extra
+connection, outside the pool, that listens for them (`application_name` `cfs-operator-wake`). `LISTEN` needs a
+session of its own, so a transaction-pooling proxy between CFS and Postgres does not carry it: point `PG_HOST` at
+Postgres or at a session-pooling proxy. If that connection is lost CFS logs it, reconnects with a growing delay and
+wakes every open stream once it is back; meanwhile desks still get the first kind of wake-up and their own poll.
+
 ## Redis (caching)
 
 <table>

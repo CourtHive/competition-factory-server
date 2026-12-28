@@ -83,6 +83,24 @@ COMMIT and publication can no longer lose them. A savepoint keeps a failed span 
 `seq` is assigned at INSERT and the transaction commits later, a lower `seq` can become visible after a higher one;
 the consumer's seq-gap guard (courthive-query #93) is what makes that safe.
 
+### Telling the consumer, and hearing back
+
+The consumer polls the outbox, and with nothing else a change waits up to one poll interval before it is applied.
+Two Postgres notifications close that gap. Both are hints: a lost one costs time, never correctness.
+
+- **`projection_queue_written`** (CFS → consumer, no payload). After every commit that wrote outbox rows CFS sends
+  it, and the consumer drains at once instead of at its next poll. It is sent **after the commit, in a statement of
+  its own, and is never awaited by the mutation**: a transaction that notifies holds a cluster-wide lock until its
+  commit is flushed, so a `NOTIFY` inside the mutation's transaction, or a trigger on `projection_queue`, would make
+  every commit wait for the one before it. One notification is in flight at a time; commits that land meanwhile
+  share the next one. Inside a durable command it goes out with the command's other post-commit effects.
+- **`projection_applied`** (consumer → CFS, payload: a JSON array of tournament ids). The consumer sends it after
+  applying a batch. CFS turns it into a wake-up of that tournament's operator event streams
+  (`src/modules/operator/operatorWake.ts`), so a client told to reread finds the change.
+
+Either service works without the other's half: a consumer that hears nothing polls as before, and CFS without
+`projection_applied` wakes its streams at commit as before.
+
 ## Byte-identity: one row shape, three producers
 
 The row builders live in the **factory** `readModel` toolkit (`competition-factory` →
@@ -248,7 +266,10 @@ bring the read model back into agreement with the record.
     <tr><td>CFS</td><td><code>src/modules/factory/projection/projection-conformance.spec.ts</code></td><td>Byte-identity capstone: incremental ≡ rebuild ≡ <code>cast()</code></td></tr>
     <tr><td>CFS</td><td><code>src/modules/factory/functions/private/executionQueue.ts</code></td><td>Flush after the save + <code>projectionOutbox.enqueue</code> (fail-soft; transactional inside a durable command)</td></tr>
     <tr><td>CFS</td><td><code>src/storage/interfaces/projection-outbox-storage.interface.ts</code></td><td><code>ProjectionDelta</code> contract + outbox storage interface</td></tr>
+    <tr><td>CFS</td><td><code>src/storage/postgres/projectionSignals.ts</code></td><td>The notification channels, and the after-commit <code>projection_queue_written</code> sender</td></tr>
+    <tr><td>CFS</td><td><code>src/modules/operator/operatorWake.ts</code></td><td>Listens for <code>projection_applied</code> and access changes; wakes operator event streams</td></tr>
     <tr><td>factory</td><td><code>src/query/readModel/</code> (<code>cast</code>, <code>readModelRows</code>, row builders)</td><td>Single source of the read-model row shape — shared by all three producers</td></tr>
+    <tr><td>courthive-query</td><td><code>src/modules/projection/outboxSignals.ts</code></td><td>Listens for <code>projection_queue_written</code>; sends <code>projection_applied</code></td></tr>
     <tr><td>courthive-query</td><td><code>src/modules/projection/deltaApplier.ts</code> + <code>tableMeta.ts</code></td><td>Table-agnostic consumer — applies deltas by <code>delta.table</code>, gated on the allow-list</td></tr>
     <tr><td>courthive-query</td><td><code>src/storage/migrations/\*.sql</code></td><td>The physical <code>query_\*</code> tables (owned by the read side)</td></tr>
   </tbody>
