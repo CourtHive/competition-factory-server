@@ -1,14 +1,16 @@
 import asyncGlobalState from 'src/modules/factory/engines/asyncGlobalState';
-import { tournamentEngineAsync } from 'competition-factory';
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 
 import { PROJECTION_OUTBOX_STORAGE, type IProjectionOutboxStorage } from 'src/storage/interfaces';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
-import { buildProjectionDeltas } from './buildProjectionDeltas';
-import { buildRebuildIntents } from './rebuild';
+import { buildSnapshotDeltas } from './buildSnapshotDeltas';
 
 /** A rebuild that keeps losing the fence to live writes gives up rather than spinning; the caller retries later. */
 const MAX_FENCE_ATTEMPTS = 3;
+
+/** The `source` a rebuild's snapshot span carries, so a span in the queue says which producer wrote it. */
+const REBUILD_SOURCE = 'rebuild';
 
 export interface RebuildResult {
   requested: number;
@@ -19,13 +21,21 @@ export interface RebuildResult {
 
 /**
  * Read-model REBUILD / backfill pipeline (super-admin / offline job — NOT a
- * request path). Projects each tournament record through the SAME
- * `buildProjectionDeltas` the incremental producers use, and enqueues the deltas
- * to the outbox — so the courthive-query consumer applies them identically. Used
- * for the one-time backfill of the ~1,643 historical records and any re-sync.
+ * request path). Projects each tournament record as a SNAPSHOT SPAN
+ * (`buildSnapshotDeltas`): a purge of the tournament's snapshot-owned rows, then
+ * the upserts from the SAME `buildProjectionDeltas` the incremental producers
+ * use. Used for the one-time backfill of the historical records and any re-sync.
+ *
+ * WHY A SNAPSHOT, NOT UPSERTS ALONE. Upserts are derived from what IS in the
+ * record, so rows of a draw or structure removed from it are never named again:
+ * an upsert-only rebuild leaves them in the read model for good, and a finished
+ * tournament may never be saved again to clear them. A rebuild must leave the
+ * read model equal to the record, so it purges first. Query applies a span in one
+ * transaction, so readers never see the tournament between the purge and the
+ * re-insert.
  *
  * Runs off the mutation lock (loads records via storage, projects in-process,
- * enqueues) in bounded batches. Idempotent: re-running upserts the same rows.
+ * enqueues) in bounded batches. Idempotent: re-running replaces the same rows.
  * Load pressure on the primary is the caller's concern (batch size + off-peak);
  * A7 permits `listTournamentIds` here because this is an offline admin job, not
  * a controller-reachable read.
@@ -51,7 +61,7 @@ export class ProjectionRebuildService {
     for (let attempt = 1; attempt <= MAX_FENCE_ATTEMPTS; attempt += 1) {
       const source = await this.outbox.readForProjection(tournamentId);
       if (!source) return 0;
-      const deltas = await this.project(tournamentId, source.tournamentRecord);
+      const deltas = await this.project(source.tournamentRecord);
       const outcome = await this.outbox.enqueueIfUnchanged({ tournamentId, updatedAt: source.updatedAt, deltas });
       if (outcome === 'enqueued') return deltas.length;
       if (outcome === 'missing') return 0;
@@ -65,17 +75,9 @@ export class ProjectionRebuildService {
   // store — each getInstanceState() then minted an isolated implicit state (~9/tournament; ~14.5k over a
   // full backfill), warning-spamming, bloating memory, and stalling the rebuild. flattenDraw now inherits
   // the outer store instead of opening its own per-draw store.
-  private project(tournamentId: string, tournamentRecord: any) {
+  private project(tournamentRecord: any) {
     return asyncGlobalState.runWithInstanceState(async () =>
-      buildProjectionDeltas({
-        intents: buildRebuildIntents(tournamentRecord),
-        tournamentRecords: { [tournamentId]: tournamentRecord },
-        flattenDraw: async (_tid: string, drawId: string) => {
-          await tournamentEngineAsync.setState(tournamentRecord);
-          const res: any = await tournamentEngineAsync.allDrawMatchUps({ drawId, inContext: true });
-          return res?.matchUps ?? [];
-        },
-      }),
+      buildSnapshotDeltas({ tournamentRecord, snapshotId: randomUUID(), source: REBUILD_SOURCE }),
     );
   }
 
