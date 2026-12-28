@@ -1,8 +1,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 
-import { commandClient } from './commandTransaction';
+import { afterCommandCommit, commandClient } from './commandTransaction';
 import { readPhysicalFootprint } from './physicalFootprintReader';
+import { OutboxWrittenSignal } from './projectionSignals';
 import { placeShardedRecords } from './tournamentRows';
 import { PG_POOL } from './postgres.config';
 import {
@@ -37,15 +38,20 @@ export const MAX_DELTAS_PER_STATEMENT = 5_000;
 export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage {
   private readonly logger = new Logger(PostgresProjectionOutboxStorage.name);
   readonly isEnabled: boolean;
+  private readonly written: OutboxWrittenSignal;
+  /** Connections of this storage's own transactions that have inserted outbox rows not yet committed. */
+  private readonly inserted = new WeakSet<PoolClient>();
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {
     this.isEnabled = pool !== null && process.env.PROJECTION_OUTBOX_ENABLED === 'true';
+    this.written = new OutboxWrittenSignal(pool);
   }
 
   async enqueue(deltas: ProjectionDelta[], options?: { client?: PoolClient }): Promise<void> {
     if (!deltas.length) return;
-    if (options?.client) {
-      await this.insertChunks(options.client, deltas);
+    const given = options?.client;
+    if (given) {
+      await this.insertedForCommand(given, () => this.insertChunks(given, deltas));
       return;
     }
     // Inside a durable command the span commits with the record and its receipt: a crash after COMMIT can no longer
@@ -53,7 +59,9 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
     // it always has, and reconciliation backstops the read model.
     const borrowed = commandClient(this.pool);
     if (borrowed) {
-      await this.inSavepoint(borrowed, 'projection_enqueue', () => this.insertChunks(borrowed, deltas));
+      await this.insertedForCommand(borrowed, () =>
+        this.inSavepoint(borrowed, 'projection_enqueue', () => this.insertChunks(borrowed, deltas)),
+      );
       return;
     }
     // One transaction even when the span needs several statements: the consumer must never see part of a span.
@@ -403,6 +411,23 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
     return 'enqueued';
   }
 
+  /**
+   * Rows inserted on a connection whose transaction somebody else commits: the command's, or a caller's. The signal
+   * goes out with the command's other post-commit effects, and not at all when the insert failed. Outside a command
+   * it goes out now, which can be before the caller's commit; the read side then finds nothing and its poll picks
+   * the rows up, as it did before the signal existed.
+   */
+  private async insertedForCommand(client: PoolClient, insert: () => Promise<void>): Promise<void> {
+    try {
+      await insert();
+    } finally {
+      // The mark is for this storage's own transactions, which read it at their COMMIT. This one is not ours.
+      this.inserted.delete(client);
+    }
+    // The effect returns at once: the command's answer never waits for the notification.
+    await afterCommandCommit(async () => this.written.send());
+  }
+
   private async inSavepoint(client: PoolClient, name: string, work: () => Promise<unknown>): Promise<void> {
     await client.query(`SAVEPOINT ${name}`);
     try {
@@ -420,8 +445,10 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
       await client.query('BEGIN');
       const result = await work(client);
       await client.query('COMMIT');
+      if (this.inserted.delete(client)) this.written.send();
       return result;
     } catch (err) {
+      this.inserted.delete(client);
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
     } finally {
@@ -435,6 +462,7 @@ export class PostgresProjectionOutboxStorage implements IProjectionOutboxStorage
    * silently stale). Records near the 8 MB body limit can produce spans that large.
    */
   private async insertChunks(client: PoolClient, deltas: ProjectionDelta[]): Promise<void> {
+    if (deltas.length) this.inserted.add(client);
     for (let start = 0; start < deltas.length; start += MAX_DELTAS_PER_STATEMENT) {
       const chunk = deltas.slice(start, start + MAX_DELTAS_PER_STATEMENT);
       const valueGroups: string[] = [];
