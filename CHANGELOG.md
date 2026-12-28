@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.7.4](https://github.com/CourtHive/competition-factory-server/compare/v5.7.3...v5.7.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **projection:** rebuild a tournament as a snapshot span so removed draws leave the read model ([#1518](https://github.com/CourtHive/competition-factory-server/issues/1518)) ([48884a3](https://github.com/CourtHive/competition-factory-server/commit/48884a337d7177bcde9f4baf65eab35a573a8c90))
+
+
+### Documentation
+
+* describe the package as part of the CourtHive platform ([#1516](https://github.com/CourtHive/competition-factory-server/issues/1516)) ([7263a3a](https://github.com/CourtHive/competition-factory-server/commit/7263a3ad16077d7044a74632975946e9c519ed7e))
+
 ## [5.7.3](https://github.com/CourtHive/competition-factory-server/compare/v5.7.2...v5.7.3) (2026-12-27)
 
 
