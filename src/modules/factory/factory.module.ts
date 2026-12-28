@@ -12,6 +12,7 @@ import { OperatorScorers } from 'src/storage/postgres/operatorScorers';
 import { FactoryHttpDelivery } from './factory-http-delivery.service';
 import { AssignmentsController } from './assignments.controller';
 import { AssignmentsService } from './assignments.service';
+import { OperatorWakeRelay } from '../operator/operatorWake';
 import { ScorerProvisioning } from '../operator/scorers';
 import { FactoryController } from './factory.controller';
 import { ConfigsModule } from 'src/config/config.module';
@@ -29,6 +30,7 @@ import { Module } from '@nestjs/common';
     OperatorScorers,
     CommandReceipts,
     OperatorMatchEnabled,
+    OperatorWakeRelay,
     FactoryService,
     FactoryHttpDelivery,
     AssignmentsService,
