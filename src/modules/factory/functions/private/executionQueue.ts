@@ -764,6 +764,9 @@ async function enqueueInlineDeltas({
       // async_hooks isolation, the same engine resolveMatchUpReferences uses) because the mutation engine instance does
       // not expose query methods. It shares this request's instance state, which already holds the saved records, so
       // the query reads them in place instead of copying the whole record once per draw. The query writes nothing.
+      // The builder calls it for each draw an intent asks to flatten and for the draw of each changed matchUp, whose
+      // competitor rows are written with its result. On a partial record both are draws the mutation loaded, with the
+      // shell and the participants: what the factory's footprint for allDrawMatchUps asks for.
       flattenDraw: async (tournamentId: string, drawId: string) => {
         if (!mutatedTournamentRecords?.[tournamentId]) return [];
         if (asyncGlobalState.getTournamentRecords() !== mutatedTournamentRecords) {

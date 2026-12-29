@@ -92,7 +92,7 @@ function partialShardMutations(writePath: 'off' | 'on') {
 
   async function prepare(layout: 'sharded' | 'document' | 'dual-write' = 'sharded') {
     await pool.query('DELETE FROM tournaments WHERE tournament_id = $1', [tournamentId]);
-    await pool.query('TRUNCATE projection_queue, command_receipts, participation_index');
+    await pool.query('TRUNCATE projection_queue, projection_snapshot_requests, command_receipts, participation_index');
     expect((await storage.saveTournamentRecord({ tournamentRecord: structuredClone(template) })).success).toBe(true);
     if (layout === 'sharded') await pool.query("SELECT set_tournament_storage_layout($1, 'sharded')", [tournamentId]);
     if (layout === 'dual-write') await setDualWriteLayout(pool, tournamentId);
@@ -134,6 +134,8 @@ function partialShardMutations(writePath: 'off' | 'on') {
         'SELECT subject_type, subject_id, participant_id FROM participation_index WHERE tournament_id=$1 ORDER BY 1,2,3',
       ),
       drift: await rows('SELECT tournament_id FROM tournament_shard_drift WHERE tournament_id=$1'),
+      // a projection flush that fails is not reported to the caller: it asks for a snapshot of the tournament instead
+      snapshotRequests: await rows('SELECT source FROM projection_snapshot_requests WHERE tournament_id=$1'),
     };
   }
   const drawRow = async (id: string) =>
@@ -283,6 +285,32 @@ function partialShardMutations(writePath: 'off' | 'on') {
       expect(await settled()).toEqual(partial);
     },
   );
+
+  it('a score on a partial record writes the competitor row of the matchUp its winner moves into', async () => {
+    const { whole, partial } = await bothWays(() => [score()]);
+    expect(partialShardMutationStats()).toMatchObject({ partial: 1, wholeRecord: 0, fallback: 0 });
+
+    const structure = partial.parent.data.events.flatMap((e) => e.drawDefinitions).find((d) => d.drawId === drawId)
+      .structures[0];
+    const scored = structure.matchUps.find((m) => m.matchUpId === matchUpId);
+    const next = structure.matchUps.find(
+      (m) => m.roundNumber === 2 && m.drawPositions?.some((position) => scored.drawPositions.includes(position)),
+    );
+    const advanced = next.drawPositions.find((position) => scored.drawPositions.includes(position));
+    const winner = structure.positionAssignments.find((a) => a.drawPosition === advanced).participantId;
+    expect(winner).toBeTruthy();
+
+    // the flush flattened the draw from the partial record (the shell, this draw, the participants) and built the rows
+    const competitorsOfNext = (outbox: any[]) =>
+      outbox
+        .filter((row) => row.table_name === 'match_up_competitors' && row.op === 'upsert')
+        .filter((row) => row.row_data.match_up_id === next.matchUpId)
+        .map((row) => row.row_data.side_participant_id);
+    expect(competitorsOfNext(partial.outbox)).toEqual([winner]);
+    expect(competitorsOfNext(whole.outbox)).toEqual([winner]);
+    // and it did not fail: nothing asked for the tournament to be rebuilt from its stored record
+    expect(partial.snapshotRequests).toEqual([]);
+  });
 
   it('serves the event-draws footprint too (a draw named with its event)', async () => {
     const { partialAck, whole, partial } = await bothWays(() => [
