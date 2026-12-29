@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.7.5](https://github.com/CourtHive/competition-factory-server/compare/v5.7.4...v5.7.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **operator:** wake desks when access changes and when the read model has the change ([#1522](https://github.com/CourtHive/competition-factory-server/issues/1522)) ([87a41e6](https://github.com/CourtHive/competition-factory-server/commit/87a41e6fcf480a39376abec5386ee13dcd361e9f))
+
 ## [5.7.4](https://github.com/CourtHive/competition-factory-server/compare/v5.7.3...v5.7.4) (2026-12-28)
 
 
