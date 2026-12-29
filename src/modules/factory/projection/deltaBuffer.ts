@@ -78,7 +78,7 @@ export function recordPositionAssignments(buffer: DeltaBuffer | undefined, param
   }
 }
 
-// ── MODIFY_MATCHUP → slim result row update (no flatten) ─────────────────────
+// ── MODIFY_MATCHUP → the changed matchUp's rows ──────────────────────────────
 
 /**
  * The fields of a notice's matchUp that its result row reads (`readModel.matchUpResultRow`): status, winning side, the
@@ -111,8 +111,9 @@ export function resultFieldsOf(matchUp: any): any {
   return slim;
 }
 
-/** MODIFY_MATCHUP: `{ matchUp, tournamentId, context }`. Record the slim
- *  result — status / winning_side / score — straight from the notice. */
+/** MODIFY_MATCHUP: `{ matchUp, tournamentId, drawId, context }`. Record the result fields straight from the notice,
+ *  and the draw: the builder flattens it once per batch and writes each changed matchUp's full row set from it
+ *  (buildProjectionDeltas resultDeltas). A notice that names no draw gets the result row alone. */
 export function recordMatchUpResult(buffer: DeltaBuffer | undefined, item: any): void {
   if (!buffer) return;
   const tournamentId = tidOf(buffer, item?.tournamentId);

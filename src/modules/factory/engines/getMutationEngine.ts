@@ -185,7 +185,7 @@ const clearCache = (tournamentId) => {
 export const subscriptionHandlers = {
   [topicConstants.MERGE_INDIVIDUAL_PARTICIPANTS]: (params) => {
     // A consolidation changes competitive identities without changing draw positions or scores.
-    // Ordinary MODIFY_MATCHUP projects slim result columns only; rebuild the affected competitor rows explicitly.
+    // The notice names the affected draws, not their matchUps; rebuild those draws' competitor rows explicitly.
     for (const item of params ?? []) {
       recordPositionAssignments(
         requestDeltaBuffer(),
