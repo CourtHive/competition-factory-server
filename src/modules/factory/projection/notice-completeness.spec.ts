@@ -634,16 +634,18 @@ CASES.push({
 
 // Divergences MEASURED against the linked factory build. Each entry is `table:kind` (`missing` = a rebuild row the
 // incremental path never wrote, `extra` = an incremental row the rebuild does not have) or `table:columns:<column>`.
-// Causes, all on the CFS side of the boundary (factory dispatched a notice in every case):
+// None is expected now. What the entries this list once held were caused by, all on the CFS side of the boundary
+// (factory dispatched a notice in every case), each since fixed:
 //   - match_up_competitors missing/extra on an elimination result or its removal: MODIFY_MATCHUP names the advanced-into
-//     matchUp, but it maps to the slim `matchUpResult` row, which writes no competitor rows. Where a flatten does run
-//     (MODIFY_POSITION_ASSIGNMENTS), it upserts only, so a side that EMPTIED keeps its stale competitor row.
-//   - match_ups.score_string '' vs null: the slim row reads the notice's raw score (empty strings after a WALKOVER or a
-//     removal); the flatten projects null.
-//   - match_ups.venue_id on a schedule change: the slim row (readModel.matchUpResultRow) carries no venue_id.
-//   - match_ups.round_name on a round-naming policy: MODIFY_DRAW_DEFINITION maps to the `draw` intent (draws + structures
-//     only); MODIFY_TOURNAMENT_DETAIL maps to `touchTournament` only. Neither re-flattens match_ups.
-//   - a TEAM line-up change: MODIFY_MATCHUP for the dual → slim row; the rubbers' competitor rows are never rebuilt.
+//     matchUp, but it mapped to the `matchUpResult` result row alone, which writes no competitor rows. Where a flatten
+//     did run (MODIFY_POSITION_ASSIGNMENTS), it upserted only, so a side that EMPTIED kept its stale competitor row.
+//   - match_ups.score_string '' vs null: the result row read the notice's raw score (empty strings after a WALKOVER or
+//     a removal); the flatten projects null.
+//   - match_ups.venue_id on a schedule change: the result row (readModel.matchUpResultRow) carried no venue_id.
+//   - match_ups.round_name on a round-naming policy: MODIFY_DRAW_DEFINITION mapped to the `draw` intent (draws +
+//     structures only); MODIFY_TOURNAMENT_DETAIL mapped to `touchTournament` only. Neither re-flattened match_ups.
+//   - a TEAM line-up change: MODIFY_MATCHUP for the dual wrote the result row alone; the rubbers' competitor rows were
+//     never rebuilt.
 const EXPECTED_DIVERGENCE: Record<string, string[]> = {};
 
 // Mutations whose rebuild changes no read-model row on this factory build, so conformance is vacuous: measured, not

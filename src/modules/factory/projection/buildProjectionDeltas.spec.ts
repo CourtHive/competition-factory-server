@@ -103,6 +103,45 @@ describe('buildProjectionDeltas', () => {
     expect(deltas.find((d) => d.table === 'match_ups')?.topic).toBe('flattenDraw');
   });
 
+  it('results that name their draw write full row sets from ONE flatten of it, however many scored', async () => {
+    const flattenDraw = vi.fn().mockResolvedValue([singlesMatchUp('m1', 'd1'), singlesMatchUp('m2', 'd1')]);
+    const deltas = await build(
+      [
+        { kind: 'matchUpResult', tournamentId: 't-1', matchUp: { matchUpId: 'm1' }, drawId: 'd1' },
+        { kind: 'matchUpResult', tournamentId: 't-1', matchUp: { matchUpId: 'm2' }, drawId: 'd1' },
+      ],
+      flattenDraw,
+    );
+    expect(flattenDraw.mock.calls).toEqual([['t-1', 'd1']]);
+
+    const rows = deltas.filter((d) => d.table === 'match_ups' || d.table === 'match_up_competitors');
+    expect(rows.every((d) => d.topic === 'modifyMatchUp')).toBe(true);
+    // per matchUp: its row, then its competitor rows replaced (a side that emptied leaves none) by one row per side
+    expect(rows.map((d) => `${d.op}:${d.table}:${d.key.match_up_id}`)).toEqual([
+      'upsert:match_ups:m1',
+      'delete:match_up_competitors:m1',
+      'upsert:match_up_competitors:m1',
+      'upsert:match_up_competitors:m1',
+      'upsert:match_ups:m2',
+      'delete:match_up_competitors:m2',
+      'upsert:match_up_competitors:m2',
+      'upsert:match_up_competitors:m2',
+    ]);
+    // the row comes from the hydrated matchUp, not from the notice's result fields
+    expect(rows[0].row).toMatchObject({ match_up_status: 'COMPLETED', score_string: '6-1 6-1' });
+  });
+
+  it('a result its flattened draw does not hold writes the result row alone', async () => {
+    const flattenDraw = vi.fn().mockResolvedValue([singlesMatchUp('m1', 'd1')]);
+    const matchUp = { matchUpId: 'm7', matchUpStatus: 'COMPLETED', winningSide: 2 };
+    const deltas = await build([{ kind: 'matchUpResult', tournamentId: 't-1', matchUp, drawId: 'd1' }], flattenDraw);
+    expect(flattenDraw).toHaveBeenCalledTimes(1);
+    expect(deltas.filter((d) => d.table === 'match_up_competitors')).toEqual([]);
+    const written = deltas.filter((d) => d.table === 'match_ups');
+    expect(written.map((d) => d.key)).toEqual([{ match_up_id: 'm7' }]);
+    expect(written[0].row).toMatchObject({ match_up_status: 'COMPLETED', winning_side: 2 });
+  });
+
   it('venue → venues + tournament_venues upserts, plus delete-by-venue + re-insert of courts', async () => {
     const deltas = await build([
       {

@@ -1,9 +1,11 @@
 import { mocksEngine, tournamentEngineAsync } from 'competition-factory';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProjectionDelta } from 'src/storage/interfaces/projection-outbox-storage.interface';
+import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import { applyDeltas, snapshot } from '../../../tests/helpers/readModelReducer';
 import { jsonbRoundTrip } from '../../../tests/helpers/jsonbRoundTrip';
+import { executionQueue } from '../functions/private/executionQueue';
 import { runWithRequestContext } from '../engines/requestContext';
 import { getMutationEngine } from '../engines/getMutationEngine';
 import { buildSnapshotDeltas } from './buildSnapshotDeltas';
@@ -13,9 +15,13 @@ import { deltasFor } from './deltaProducer';
 
 /**
  * The read model a tournament reaches through its mutations' incremental deltas must equal the snapshot of its final
- * record. Each mutation runs through the real mutation engine and its notice subscriptions (as executionQueue runs
- * it), its intents are built into deltas against its own final state, and the result is applied on top of a snapshot
- * of the initial record. A table that differs from the final snapshot is a change the incremental path does not carry.
+ * record. Each mutation runs through the real mutation engine and its notice subscriptions, its intents are built into
+ * deltas against its own final state, and the result is applied on top of a snapshot of the initial record. A table
+ * that differs from the final snapshot is a change the incremental path does not carry.
+ *
+ * Both ways the server builds those deltas are held to it: Projection-Producer's, from the recorded intents and the
+ * stored record (PROJECTION_DELTA_MODE=deferred), and the execution queue's own flush inside the tournament lock
+ * (inline, the default).
  */
 
 const body = (deltas: ProjectionDelta[]) => deltas.filter((d) => ['upsert', 'update', 'delete'].includes(d.op));
@@ -33,8 +39,10 @@ async function matchUpsOf(record: any): Promise<any[]> {
   });
 }
 
+type Mutate = (record: any, methods: any[]) => Promise<{ deltas: ProjectionDelta[]; after: any }>;
+
 /** One mutation through the real engine and subscriptions; returns its deltas and the record after it. */
-async function mutate(record: any, methods: any[]): Promise<{ deltas: ProjectionDelta[]; after: any }> {
+const asProjectionProducer: Mutate = async (record, methods) => {
   const deltaBuffer = createDeltaBuffer([record.tournamentId]);
   let after: any;
   await runWithRequestContext({ deltaBuffer, publicNotices: [] }, () =>
@@ -49,7 +57,39 @@ async function mutate(record: any, methods: any[]): Promise<{ deltas: Projection
   );
   const deltas = await deltasFor(jsonbRoundTrip(deltaBuffer.intents), { tournamentRecord: after, updatedAt: '' });
   return { deltas, after };
-}
+};
+
+/** The same mutation through the server's execution queue; returns the deltas its flush enqueued and the saved record. */
+const asExecutionQueue: Mutate = async (record, methods) => {
+  const tournamentId = record.tournamentId;
+  const storage = {
+    fetchTournamentRecords: vi.fn(async () => ({
+      success: true,
+      tournamentRecords: { [tournamentId]: structuredClone(record) },
+    })),
+    saveTournamentRecords: vi.fn<(params: { tournamentRecords: Record<string, any> }) => Promise<{ success: boolean }>>(
+      async () => ({ success: true }),
+    ),
+  };
+  const projectionOutbox = {
+    isEnabled: true,
+    enqueue: vi.fn<(deltas: ProjectionDelta[]) => Promise<void>>(async () => undefined),
+    requestSnapshots: vi.fn(async () => undefined),
+    requestParticipantDocuments: vi.fn(async () => undefined),
+  };
+  const result: any = await executionQueue(
+    { tournamentIds: [tournamentId], methods },
+    { projectionOutbox } as any,
+    storage as unknown as TournamentStorageService,
+  );
+  expect(result.success).toBe(true);
+  // a flush that fails is not reported to the caller: it asks for a snapshot of the tournament instead
+  expect(projectionOutbox.requestSnapshots).not.toHaveBeenCalled();
+  expect(projectionOutbox.enqueue).toHaveBeenCalledTimes(1);
+  const deltas = body(projectionOutbox.enqueue.mock.calls[0][0]);
+  const after = structuredClone(storage.saveTournamentRecords.mock.calls[0][0].tournamentRecords[tournamentId]);
+  return { deltas, after };
+};
 
 const outcome = (scoreString: string, winningSide: number) =>
   mocksEngine.generateOutcomeFromScoreString({ scoreString, winningSide }).outcome;
@@ -60,7 +100,13 @@ function expectTablesEqual(incremental: ProjectionDelta[], final: ProjectionDelt
   for (const table of tables) expect({ table, rows: snapshot(a, table) }).toEqual({ table, rows: snapshot(b, table) });
 }
 
-describe('incremental projection converges to the snapshot of the final record', () => {
+describe.each<[string, Mutate]>([
+  ['Projection-Producer, from recorded intents', asProjectionProducer],
+  ['the execution queue, inline', asExecutionQueue],
+])('incremental projection converges to the snapshot of the final record: %s', (_builder, mutate) => {
+  beforeEach(() => vi.stubEnv('PROJECTION_DELTA_MODE', 'inline'));
+  afterEach(() => vi.unstubAllEnvs());
+
   it("a winner advancing into the next round appears in that matchUp's competitor rows", async () => {
     const initial = await asyncGlobalState.runWithInstanceState(async () => {
       const { tournamentRecord } = mocksEngine.generateTournamentRecord({
