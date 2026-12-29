@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.7.6](https://github.com/CourtHive/competition-factory-server/compare/v5.7.5...v5.7.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* **projection:** write a changed matchUp's competitor rows in inline delta mode too ([#1526](https://github.com/CourtHive/competition-factory-server/issues/1526)) ([dd13ec9](https://github.com/CourtHive/competition-factory-server/commit/dd13ec93a275a58170391e6ab669883fd130550f))
+
 ## [5.7.5](https://github.com/CourtHive/competition-factory-server/compare/v5.7.4...v5.7.5) (2026-12-29)
 
 
