@@ -16,3 +16,8 @@ export function joinOperatorRoom(tournamentId: string, wake: Listener) {
 export function notifyOperators(tournamentId: string) {
   rooms.get(tournamentId)?.forEach((wake) => wake());
 }
+
+/** Wake every desk of this process: a change that names no tournament, or wake-ups that may have been missed. */
+export function notifyAllOperators() {
+  for (const listeners of rooms.values()) listeners.forEach((wake) => wake());
+}
