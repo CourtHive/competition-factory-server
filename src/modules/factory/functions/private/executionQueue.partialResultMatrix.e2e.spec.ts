@@ -32,6 +32,12 @@ import type { ResultStep } from 'src/tests/helpers/resultMatrix';
 type Narrowing = 'shadow' | 'on';
 type Tables = Record<string, Map<string, any>>;
 
+/**
+ * `shadow` is what production runs: every loaded row is written, and the rows the notices did not name are counted.
+ * `on` writes only the rows the notices named, so a notice that missed a row would lose the change.
+ */
+const NARROWINGS: Narrowing[] = ['shadow', 'on'];
+
 const NO_PARTIAL_PATH = {
   partial: 0,
   saved: 0,
@@ -57,27 +63,25 @@ const NO_PARTIAL_PATH = {
  * sometimes in another structure, and the read model must name them there. This spec asks whether that holds for
  * every kind of draw and result when only part of the record was loaded.
  *
- * Each step runs twice from the same stored record, once whole (the flag off) and once partial, and must:
+ * Each step runs from the same stored record once whole (the flag off) and once partial under each narrowing, and
+ * each partial run must:
  *   - really be partial: one partial read, one partial save, no whole-record fetch, no missed row;
  *   - leave exactly what the whole-record run leaves: the record, the read-model outbox, the indexes;
  *   - write the row of the draw it names and of no other draw;
  *   - write read-model rows that, applied to the rows of the record before the step, give the rows a rebuild of the
- *     stored record gives (the factory's own projection of the record, through buildSnapshotDeltas);
- *   - where the step moves a participant, change the competitors of a matchUp it did not name.
- * The next step starts from the record the partial run stored, so a partial save that wrote the record wrongly would
- * be carried into every later step of that draw.
- *
- * Narrowing `shadow` is what production runs (every loaded row is written, and the rows the notices did not name are
- * counted); `on` writes only the rows the notices named, so a notice that missed a row would lose the change.
+ *     stored record gives (the factory's own projection of the record, through buildSnapshotDeltas).
+ * Where the step moves a participant, the competitors of a matchUp it did not name must change. The next step starts
+ * from the record the step stored, so a partial save that wrote the record wrongly would be carried into every later
+ * step of that draw.
  *
  *   STORAGE_LAYOUT_DB_TESTS=true PGGSSENCMODE=disable pnpm test -- partialResultMatrix
  */
-describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true').each(['shadow', 'on'] as const)(
-  'results on a partly saved tournament (real Postgres; narrowing %s)',
+describe.skipIf(process.env.STORAGE_LAYOUT_DB_TESTS !== 'true')(
+  'results on a partly saved tournament (real Postgres)',
   partialResultMatrix,
 );
 
-function partialResultMatrix(narrowing: Narrowing) {
+function partialResultMatrix() {
   const schema = 'queue_results_' + randomUUID().replace(/-/g, '');
   const tournamentId = 'partial-result-matrix';
   let pool: Pool, peer: Pool;
@@ -95,9 +99,10 @@ function partialResultMatrix(narrowing: Narrowing) {
     };
   }
 
-  function configure(partial: boolean) {
-    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', partial ? 'true' : 'false');
-    vi.stubEnv('CFS_NARROWED_SHARD_WRITES', narrowing);
+  /** Partial under `narrowing`; whole (the flag off) without one. */
+  function configure(narrowing?: Narrowing) {
+    vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', narrowing ? 'true' : 'false');
+    vi.stubEnv('CFS_NARROWED_SHARD_WRITES', narrowing ?? 'off');
     vi.stubEnv('CFS_SHARD_CACHE_WRITE_PATH', '');
     storage = new PostgresTournamentStorage(pool);
     facade = new TournamentStorageService(
@@ -112,7 +117,9 @@ function partialResultMatrix(narrowing: Narrowing) {
   /** The tournament stored as `tournamentRecord`, its shards its record, with nothing queued. */
   async function prepare(tournamentRecord: any) {
     await pool.query('DELETE FROM tournaments WHERE tournament_id = $1', [tournamentId]);
-    await pool.query('TRUNCATE projection_queue, projection_snapshot_requests, command_receipts, participation_index');
+    // DELETE, not TRUNCATE: these hold one command's rows, and this runs before every command of the matrix
+    for (const table of ['projection_queue', 'projection_snapshot_requests', 'command_receipts', 'participation_index'])
+      await pool.query(`DELETE FROM ${table}`);
     const saved = await storage.saveTournamentRecord({ tournamentRecord: structuredClone(tournamentRecord) });
     expect(saved.success).toBe(true);
     await pool.query("SELECT set_tournament_storage_layout($1, 'sharded')", [tournamentId]);
@@ -143,8 +150,8 @@ function partialResultMatrix(narrowing: Narrowing) {
   }
 
   /** One command from `tournamentRecord`, whole or partial: what it left, and what the server says of how it ran. */
-  async function run(tournamentRecord: any, methods: any[], partial: boolean) {
-    configure(partial);
+  async function run(tournamentRecord: any, methods: any[], narrowing?: Narrowing) {
+    configure(narrowing);
     await prepare(tournamentRecord);
     const drawsBefore = await drawRows();
     const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
@@ -205,21 +212,10 @@ function partialResultMatrix(narrowing: Narrowing) {
       .filter((row) => !named.has(row.match_up_id))
       .map(present);
 
-  async function expectStep(
-    label: string,
-    before: any,
-    step: Pick<ResultStep, 'moves'>,
-    methods: any[],
-    named: Set<string>,
-  ) {
-    const drawIds = [...new Set(methods.map(({ params }) => params.drawId))].sort();
-    const whole = await run(before, methods, false);
-    const partial = await run(before, methods, true);
-
-    expect(whole.ack, label).toMatchObject({ success: true, durableReceipt: true });
+  /** What one partial run must be, measured against the whole-record run of the same step. */
+  function expectPartial(label: string, partial: any, whole: any, drawIds: string[], narrowing: Narrowing) {
     expect(partial.ack, label).toMatchObject({ success: true, durableReceipt: true });
-    // the comparison run never reached the partial path; the measured one was one partial read and one partial save
-    expect(whole.stats, label).toEqual(NO_PARTIAL_PATH);
+    // one partial read and one partial save, and nothing fetched the whole record
     expect(partial.stats, label).toEqual({
       ...NO_PARTIAL_PATH,
       partial: 1,
@@ -236,19 +232,40 @@ function partialResultMatrix(narrowing: Narrowing) {
     expect(partial.left, label).toEqual(whole.left);
     expect(partial.left.drift, label).toEqual([]);
     expect(partial.left.snapshotRequests, label).toEqual([]);
+  }
 
-    // the rows the step queued, on top of the rows of the record before it, are the rows of the stored record
+  /** One step from `before`: whole, then partial under each narrowing. Returns the record the step stored. */
+  async function expectStep(
+    label: string,
+    before: any,
+    step: Pick<ResultStep, 'moves'>,
+    methods: any[],
+    named: Set<string>,
+  ) {
+    const drawIds = [...new Set(methods.map(({ params }) => params.drawId))].sort();
     const baseline = await rebuildOf(before);
-    const incremental = applyDeltas([...baseline, ...queued(partial.left.outbox)]);
-    const rebuilt = applyDeltas(await rebuildOf(partial.left.record));
-    expect(rowsOf(incremental), label).toEqual(rowsOf(rebuilt));
+
+    // the comparison run never reaches the partial path
+    const whole = await run(before, methods);
+    expect(whole.ack, label).toMatchObject({ success: true, durableReceipt: true });
+    expect(whole.stats, label).toEqual(NO_PARTIAL_PATH);
+    const rebuilt = applyDeltas(await rebuildOf(whole.left.record));
+
+    for (const narrowing of NARROWINGS) {
+      const at = `${label} (narrowing ${narrowing})`;
+      const partial = await run(before, methods, narrowing);
+      expectPartial(at, partial, whole, drawIds, narrowing);
+      // the rows the step queued, on top of the rows of the record before it, are the rows of the stored record
+      const incremental = applyDeltas([...baseline, ...queued(partial.left.outbox)]);
+      expect(rowsOf(incremental), at).toEqual(rowsOf(rebuilt));
+    }
 
     // and the step did what its name says: a participant moved into, or out of, a matchUp it did not name
     const elsewhereBefore = competitorsElsewhere(applyDeltas(baseline), named);
     const elsewhereAfter = competitorsElsewhere(rebuilt, named);
     expect(JSON.stringify(elsewhereAfter) !== JSON.stringify(elsewhereBefore), label).toBe(step.moves);
 
-    return partial.left.record;
+    return whole.left.record;
   }
 
   beforeAll(async () => {
