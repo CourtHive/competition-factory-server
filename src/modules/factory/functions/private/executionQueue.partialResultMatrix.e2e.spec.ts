@@ -13,6 +13,7 @@ import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
 import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
 import { jsonbRoundTrip } from 'src/tests/helpers/jsonbRoundTrip';
 import { tournamentEngine } from 'competition-factory';
+import { defined } from 'src/tests/helpers/defined';
 import { executionQueue } from './executionQueue';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -318,8 +319,14 @@ function partialResultMatrix(narrowing: Narrowing) {
 
   it('results in two draws in one request load and save both draws, and no other', async () => {
     const matchUps = await hydratedMatchUps(template);
-    const first = (group: number) => resultMethods(RESULT_GROUPS[group].steps[0], matchUps);
-    const [singles, doubles] = [first(0), first(2)];
+    const firstStepOf = (event: string) => {
+      const group = defined(
+        RESULT_GROUPS.find((candidate) => candidate.event === event),
+        `the ${event} group`,
+      );
+      return resultMethods(group.steps[0], matchUps);
+    };
+    const [singles, doubles] = [firstStepOf('Singles'), firstStepOf('Doubles')];
     const methods = [...singles.methods, ...doubles.methods];
     expect(new Set(methods.map(({ params }) => params.drawId)).size).toBe(2);
 
