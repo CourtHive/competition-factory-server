@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.9.0](https://github.com/CourtHive/competition-factory-server/compare/v5.8.0...v5.9.0) (2026-12-31)
+
+
+### Features
+
+* **auth:** the signing method follows the key, so a P-384 key signs ES384 ([#1537](https://github.com/CourtHive/competition-factory-server/issues/1537)) ([9ce52ac](https://github.com/CourtHive/competition-factory-server/commit/9ce52acbaec540fe3f4c1d06bad2df0a95b745da))
+
 ## [5.8.0](https://github.com/CourtHive/competition-factory-server/compare/v5.7.6...v5.8.0) (2026-12-31)
 
 
