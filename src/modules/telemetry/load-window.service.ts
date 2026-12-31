@@ -38,10 +38,10 @@ function measurePool(pool: Pool, histogram: Histogram) {
 function measurePartialSaves() {
   const opened = partialShardMutationSnapshot().counts;
   return () => {
-    const { pid, scope, enabled, narrowing, counts } = partialShardMutationSnapshot();
+    const { counts, ...settings } = partialShardMutationSnapshot();
     const delta = { ...counts };
     for (const key of Object.keys(delta)) delta[key] = Math.max(0, counts[key] - opened[key]);
-    return { pid, scope, enabled, narrowing, counts: delta };
+    return { ...settings, counts: delta };
   };
 }
 

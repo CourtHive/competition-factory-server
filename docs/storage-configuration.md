@@ -310,7 +310,8 @@ before the row is marked `alerted_at`; a tick that fails to commit alerts again 
   checked, drift found, quarantined, alerted, failures, last tick), how many partial saves the fence
   turned whole (`fence.partialSavesDowngraded`), the open quarantines with whether each still drifts,
   and the walk's state. Beside them, `partialSaves`: this process's partial-save counters (`pid`, whether
-  `CFS_PARTIAL_SHARD_MUTATIONS` is on, the `CFS_NARROWED_SHARD_WRITES` mode, and `counts`: `partial`, `saved`,
+  `CFS_PARTIAL_SHARD_MUTATIONS` is on, the `CFS_NARROWED_SHARD_WRITES` mode, `tournaments` (how many tournaments
+  the process can read partly: the number of ids named, or `all`), and `counts`: `partial`, `saved`,
   `refused`, `failed`, `narrowed`, `narrowingMisses`, `missedRows`, `wholeRecord`, `unsupported`, `fallback`,
   `quarantined`, `assertedWhole`), explained in the
   [runbook](./sharding-operations.md#the-partial-save-counters). A load-profile window reports the same counts

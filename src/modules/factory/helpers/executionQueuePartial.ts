@@ -1,3 +1,4 @@
+import { physicalFootprintScope } from 'src/storage/postgres/physicalFootprintScope';
 import { tools } from 'competition-factory';
 import { appendFileSync } from 'node:fs';
 import { Logger } from '@nestjs/common';
@@ -77,14 +78,17 @@ export function partialShardMutationStats(): PartialShardMutationCounts {
 
 /**
  * The operator's view of the counts (GET /admin/shard-drift, the load window): per process, so `pid` says which one,
- * with the settings that decide whether they can move at all.
+ * with the settings that decide whether they can move at all. `tournaments` is how many tournaments the process has a
+ * physical reader for: the number of ids named, or `all` (physicalFootprintScope.ts).
  */
 export function partialShardMutationSnapshot(env: Record<string, string | undefined> = process.env) {
+  const footprint = physicalFootprintScope(env);
   return {
     pid: process.pid,
     scope: 'process' as const,
     enabled: partialShardMutationsEnabled(env),
     narrowing: narrowedShardWrites(env),
+    tournaments: footprint.every ? ('all' as const) : footprint.tournamentIds.length,
     counts: partialShardMutationStats(),
   };
 }

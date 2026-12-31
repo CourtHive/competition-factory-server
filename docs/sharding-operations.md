@@ -44,6 +44,10 @@ Each setting is read when a process starts, so a change needs a restart of the p
 | `PROJECTION_DELTA_MODE=deferred`                                                         | Factory-Server (writes intents) and Projection-Producer (builds deltas) | Read-model deltas are built by Projection-Producer after the save instead of inside the tournament lock. It needs `PROJECTION_OUTBOX_ENABLED=true` and a running Projection-Producer. Independent of sharding.                                                                                                                                                                                                                      | `inline` or unset                                                     |
 | `READ_MODEL_TABLES`                                                                      | Projection-Producer                                                     | `unlogged` (**already the default**) or `logged`. The outbox writes no WAL when unlogged, and is rebuilt after a crash. A switch rewrites the table under an exclusive lock, so treat it as a maintenance action.                                                                                                                                                                                                                   | n/a                                                                   |
 
+`CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` names tournaments by id. A `*` in the list stands for every tournament. A
+production host refuses it; a development host accepts it: see
+[Every tournament, on a development host](#every-tournament-on-a-development-host).
+
 These are **not** for Monday, and should stay as they are:
 
 - `CFS_OWNER_EPOCH_GRANTS`: only with the router sending each tournament to one process. With one Factory-Server process
@@ -141,8 +145,9 @@ Check the restart took, as a super-admin, from what the process reports:
 
 - `GET /admin/config/readiness`: the `shard-drift-sentinel` check is `ok`, not WARN.
 - `GET /admin/shard-drift`: `sentinel.enabled` and `sentinel.timerRunning` are `true`, `partialSaves.enabled` is
-  `true` and `partialSaves.narrowing` is `shadow`. After the first interval `sentinel.ticks` is above 0 on at least one
-  process (one tick runs across all of them per interval), and `open` is `0`.
+  `true`, `partialSaves.narrowing` is `shadow` and `partialSaves.tournaments` is the number of pilots you named. After
+  the first interval `sentinel.ticks` is above 0 on at least one process (one tick runs across all of them per
+  interval), and `open` is `0`.
 - After the first scores on a pilot, `partialSaves.counts.saved` moves. See [The partial-save counters](#the-partial-save-counters).
 
 ### Step 4: narrowed writes
@@ -206,7 +211,8 @@ to keep an old value and to miss new ones. To change a setting:
   - `ShardShadow` errors (`mismatch`, `refused`, `error`): only when `SHARD_SHADOW_SAMPLE_RATE` is above 0. A check
     that agrees is logged at debug level only; every outcome is counted (see
     [The shadow sampler's counts](#the-shadow-samplers-counts)).
-  - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list was not filled in.
+  - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list holds `*`, which a production host
+    refuses. Name the tournaments.
 - **Mutation errors and latency** on the pilots, against the same tournaments the day before.
 
 ### The partial-save counters
@@ -221,6 +227,7 @@ Factory-Server process that answered, since it started.
     "scope": "process",
     "enabled": true,
     "narrowing": "shadow",
+    "tournaments": 2,
     "counts": {
       "partial": 120,
       "saved": 118,
@@ -238,6 +245,9 @@ Factory-Server process that answered, since it started.
   }
 }
 ```
+
+`tournaments` is how many tournaments the process can read partly: the number of ids in
+`CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS`, or `"all"` where `*` was accepted. At `0` no count can move.
 
 **They are per process.** Each Factory-Server process keeps its own counts and loses them on restart; `pid` says
 which process answered. With more than one process, read each (or sum what you read) before drawing conclusions.
@@ -334,6 +344,36 @@ bytes`, `revision` changing).
 - `GET /admin/shard-drift` shows `partialSaves.counts.saved` growing, `failed` and `narrowingMisses` at `0`, and `open`
   at `0`.
 - Directors see nothing different. TMX and the public views read the same records as before.
+
+## Every tournament, on a development host
+
+A production host reads and saves partly only the tournaments named in `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS`. A
+development host can cover every tournament without a list:
+
+```bash
+APP_MODE=development
+CFS_PHYSICAL_FOOTPRINT_READS=true
+CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*
+CFS_PARTIAL_SHARD_MUTATIONS=true
+CFS_NARROWED_SHARD_WRITES=shadow
+```
+
+- `*` is accepted by a process that is not a production build (`NODE_ENV` other than `production`: tests and local
+  stacks), and by a production build only where `APP_MODE` is exactly `development`. A development host that runs the
+  production build has both.
+- Every other production build refuses it, one with `APP_MODE` missing or misspelt included, and logs
+  `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments`. Ids named beside the `*`
+  still count.
+- A production build that accepts it logs
+  `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*: every tournament is read partly (APP_MODE=development)` once at start,
+  and `GET /admin/shard-drift` shows `partialSaves.tournaments` as `"all"`.
+- A tournament that is not sharded is still loaded and saved whole. Its partial read finds no shards and gives way,
+  which costs one extra read per write and is counted in `fallback`. On such a host `fallback` therefore grows with
+  writes to unsharded tournaments, and is not a sign of trouble. With `shard-new-tournaments.sql` installed, every
+  tournament created on the host is sharded, and read and saved partly from its first write.
+- `APP_MODE` describes the host, not the data it holds. A host with `APP_MODE=development` that points at a
+  production database would read every tournament in it partly. Keep `APP_MODE=production` wherever production data
+  is served.
 
 ## One tournament: opt in, check, revert
 
@@ -455,7 +495,8 @@ Then, with or without the sentinel:
   from the shard tables. Returning to a document is always done by the server (`revert`, or
   `return-sharded-tournaments.mjs`).
 - Do not run `shard-every-tournament.sql` on production. It is for test environments.
-- Do not set `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*` in production. It is refused.
+- Do not set `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*` in production. It is refused. Do not set `APP_MODE=development`
+  on a production host to get round that.
 - Do not edit or delete rows in `tournament_shells`, `tournament_rosters`, `draw_definitions` or `match_up_index`, or
   set `tournaments.data` by hand, for a sharded tournament.
 - Do not drop the `tournaments_shard_sync` or `tournaments_shard_authority` trigger by hand while any tournament is
