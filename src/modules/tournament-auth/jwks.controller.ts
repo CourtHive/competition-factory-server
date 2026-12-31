@@ -4,7 +4,8 @@ import { Public } from 'src/modules/account/auth/decorators/public.decorator';
 import { getJwks } from 'src/common/auth/jwtKeys';
 
 /**
- * JWKS endpoint — publishes the public half of the ES256 signing key(s) so any
+ * JWKS endpoint — publishes the public half of the signing key(s), each labelled
+ * with the method it verifies (ES256 or ES384, by the key's curve), so any
  * verifier (the relay, and eventually a lifted-out signer's peers) can validate
  * tokens by `kid` without holding a shared secret. Public + cacheable; the
  * response is non-secret by construction.

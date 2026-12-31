@@ -1,7 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService, JwtVerifyOptions } from '@nestjs/jwt';
 
-import { JWT_ASYM_ALG, getVerificationKey } from './jwtKeys';
+import { getVerificationEntry, isAsymmetricAlgorithm } from './jwtKeys';
 
 /**
  * Read the (unverified) JWT header to select the algorithm + key. Decoding the
@@ -26,9 +26,12 @@ function decodeHeader(token: string): { alg?: string; kid?: string } | null {
  * server. During the HS256 → ES256 migration (Phase 1 — see
  * Mentat/planning/JWT_SIGNING_AUTHORITY_DECOUPLING.md) it **dual-accepts**:
  *
- *   - `ES256` tokens are verified against the public key resolved by their
- *     `kid` header (the JWKS material). Fail-closed on an unknown/absent kid —
- *     never silently fall back to the HS secret.
+ *   - Asymmetric tokens (`ES256`, `ES384`) are verified against the public key
+ *     resolved by their `kid` header (the JWKS material). Fail-closed on an
+ *     unknown/absent kid — never silently fall back to the HS secret.
+ *     The method is the KEY's (`algorithmForKey`): a token whose header names
+ *     another method than its key calls for is refused, so the header only
+ *     ever selects a key and never how that key is used.
  *   - `HS256` tokens are verified against the legacy shared `JWT_SECRET`.
  *   - `alg: none` and any other algorithm are hard-rejected (downgrade guard).
  *
@@ -42,7 +45,7 @@ function decodeHeader(token: string): { alg?: string; kid?: string } | null {
  * NOTE on key passing: the global `JwtModule` is registered with an HS
  * `secret`, and `@nestjs/jwt`'s `getSecretKey` resolves `options.secret ||
  * this.options.secret` before it ever looks at `options.publicKey` — so a
- * `publicKey` option is shadowed by the global secret. The ES256 public key is
+ * `publicKey` option is shadowed by the global secret. The public key is
  * therefore passed via the `secret` option (jsonwebtoken treats it as
  * secretOrPublicKey). Verified empirically.
  */
@@ -56,13 +59,16 @@ export async function verifyJwt<T extends object = any>(
   if (!alg) throw new UnauthorizedException('Malformed token');
   if (alg === 'none') throw new UnauthorizedException('Unsigned tokens are not accepted');
 
-  if (alg === JWT_ASYM_ALG) {
-    const key = getVerificationKey(header?.kid);
-    if (!key) throw new UnauthorizedException('Unknown token signing key');
+  if (isAsymmetricAlgorithm(alg)) {
+    const entry = getVerificationEntry(header?.kid);
+    if (!entry) throw new UnauthorizedException('Unknown token signing key');
+    if (entry.alg !== alg) {
+      throw new UnauthorizedException(`Token algorithm ${alg} does not match its signing key`);
+    }
     return jwtService.verifyAsync<T>(token, {
       ...options,
-      secret: key as any,
-      algorithms: [JWT_ASYM_ALG],
+      secret: entry.key as any,
+      algorithms: [entry.alg],
     });
   }
 
