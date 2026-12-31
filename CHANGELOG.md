@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.8.0](https://github.com/CourtHive/competition-factory-server/compare/v5.7.6...v5.8.0) (2026-12-31)
+
+
+### Features
+
+* **sharding:** accept the all-tournaments list on a development host ([#1533](https://github.com/CourtHive/competition-factory-server/issues/1533)) ([34a6585](https://github.com/CourtHive/competition-factory-server/commit/34a658540cf31f3b2c8e6b180b51261a619a6d0e))
+
+
+### Bug Fixes
+
+* **sharding:** count the writes that skip the partial path and report the shadow sampler ([#1531](https://github.com/CourtHive/competition-factory-server/issues/1531)) ([b172d01](https://github.com/CourtHive/competition-factory-server/commit/b172d01b5dc431423df99c7a87e9f2b215e818ae))
+* **sharding:** the shadow sampler no longer takes a write off the partial path ([#1532](https://github.com/CourtHive/competition-factory-server/issues/1532)) ([a4ea0fe](https://github.com/CourtHive/competition-factory-server/commit/a4ea0fe72db47324070c5b1d4210a3e9bb84671d))
+
 ## [5.7.6](https://github.com/CourtHive/competition-factory-server/compare/v5.7.5...v5.7.6) (2026-12-29)
 
 
