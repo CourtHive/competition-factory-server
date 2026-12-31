@@ -44,6 +44,10 @@ Each setting is read when a process starts, so a change needs a restart of the p
 | `PROJECTION_DELTA_MODE=deferred`                                                         | Factory-Server (writes intents) and Projection-Producer (builds deltas) | Read-model deltas are built by Projection-Producer after the save instead of inside the tournament lock. It needs `PROJECTION_OUTBOX_ENABLED=true` and a running Projection-Producer. Independent of sharding.                                                                                                                                                                                                                      | `inline` or unset                                                     |
 | `READ_MODEL_TABLES`                                                                      | Projection-Producer                                                     | `unlogged` (**already the default**) or `logged`. The outbox writes no WAL when unlogged, and is rebuilt after a crash. A switch rewrites the table under an exclusive lock, so treat it as a maintenance action.                                                                                                                                                                                                                   | n/a                                                                   |
 
+`CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` names tournaments by id. A `*` in the list stands for every tournament. A
+production host refuses it; a development host accepts it: see
+[Every tournament, on a development host](#every-tournament-on-a-development-host).
+
 These are **not** for Monday, and should stay as they are:
 
 - `CFS_OWNER_EPOCH_GRANTS`: only with the router sending each tournament to one process. With one Factory-Server process
@@ -141,8 +145,9 @@ Check the restart took, as a super-admin, from what the process reports:
 
 - `GET /admin/config/readiness`: the `shard-drift-sentinel` check is `ok`, not WARN.
 - `GET /admin/shard-drift`: `sentinel.enabled` and `sentinel.timerRunning` are `true`, `partialSaves.enabled` is
-  `true` and `partialSaves.narrowing` is `shadow`. After the first interval `sentinel.ticks` is above 0 on at least one
-  process (one tick runs across all of them per interval), and `open` is `0`.
+  `true`, `partialSaves.narrowing` is `shadow` and `partialSaves.tournaments` is the number of pilots you named. After
+  the first interval `sentinel.ticks` is above 0 on at least one process (one tick runs across all of them per
+  interval), and `open` is `0`.
 - After the first scores on a pilot, `partialSaves.counts.saved` moves. See [The partial-save counters](#the-partial-save-counters).
 
 ### Step 4: narrowed writes
@@ -159,7 +164,9 @@ psql -v ON_ERROR_STOP=1 ... -f src/scripts/sharding/shard-new-tournaments.sql
 ```
 
 It refuses, changing nothing, unless step 1 has run. Tournaments created afterwards are sharded from their first
-write. Existing tournaments stay as they are.
+write. Existing tournaments stay as they are, however often they are saved: the default acts when a tournament's row
+is created, never on a later write. To shard an existing one, opt it in
+([One tournament: opt in, check, revert](#one-tournament-opt-in-check-revert)).
 
 ### Restarting
 
@@ -201,8 +208,11 @@ to keep an old value and to miss new ones. To change a setting:
   - `partial save of tournament … not written`: a partial save lost a race and was refused. The client retries. An
     occasional line under concurrent scoring is expected; a steady stream on one tournament is not.
   - `FENCED (…)`: should never appear with grants off.
-  - `ShardShadow` errors (`mismatch`, `refused`, `error`): only when `SHARD_SHADOW_SAMPLE_RATE` is above 0.
-  - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list was not filled in.
+  - `ShardShadow` errors (`mismatch`, `refused`, `error`): only when `SHARD_SHADOW_SAMPLE_RATE` is above 0. A check
+    that agrees is logged at debug level only; every outcome is counted (see
+    [The shadow sampler's counts](#the-shadow-samplers-counts)).
+  - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list holds `*`, which a production host
+    refuses. Name the tournaments.
 - **Mutation errors and latency** on the pilots, against the same tournaments the day before.
 
 ### The partial-save counters
@@ -217,6 +227,7 @@ Factory-Server process that answered, since it started.
     "scope": "process",
     "enabled": true,
     "narrowing": "shadow",
+    "tournaments": 2,
     "counts": {
       "partial": 120,
       "saved": 118,
@@ -228,19 +239,23 @@ Factory-Server process that answered, since it started.
       "wholeRecord": 14,
       "unsupported": 3,
       "fallback": 0,
-      "quarantined": 0
+      "quarantined": 0,
+      "assertedWhole": 9
     }
   }
 }
 ```
+
+`tournaments` is how many tournaments the process can read partly: the number of ids in
+`CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS`, or `"all"` where `*` was accepted. At `0` no count can move.
 
 **They are per process.** Each Factory-Server process keeps its own counts and loses them on restart; `pid` says
 which process answered. With more than one process, read each (or sum what you read) before drawing conclusions.
 The same figures, counted only for the window, are in a load-profile window's `partialSaves`
 (`src/modules/telemetry/LOAD_WINDOWS.md`).
 
-Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`
-or `quarantined`, and each `partial` once more in `saved`, `refused` or `failed`:
+Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`,
+`quarantined` or `assertedWhole`, and each `partial` once more in `saved`, `refused` or `failed`:
 
 | Count                           | Means                                                                              | Expect                                                           |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -254,11 +269,69 @@ or `quarantined`, and each `partial` once more in `saved`, `refused` or `failed`
 | `unsupported`                   | a footprint the partial path does not serve                                        | some                                                             |
 | `fallback`                      | the partial read gave up and the whole record was used                             | near `0`                                                         |
 | `quarantined`                   | the tournament is quarantined: loaded and saved whole                              | `0`; anything else means an open quarantine                      |
+| `assertedWhole`                 | a match desk command (`POST /operator/…`): it asserts on the whole record first    | every write made from the match desk                             |
 
 `fence.partialSavesDowngraded` is the same figure as `quarantined`.
 
+`assertedWhole` is decided before the mutation's footprint is planned, so it also holds its share of the mutations
+that would otherwise have counted as `wholeRecord`, `unsupported`, `fallback` or `quarantined`. Through CFS 5.7.6 it
+was not counted: every write from the match desk moved no count, and `partial` read lower than the writes made.
+
 A flag that is on with every count still `0` after scoring on a pilot means the pilots are not reaching the partial
 path: check `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` and that the restart took.
+
+### The shadow sampler's counts
+
+The same answer carries `shardShadow`: the counts of the shadow check (`SHARD_SHADOW_SAMPLE_RATE`) for the process
+that answered, since it started, and the rate it runs at.
+
+```json
+{
+  "shardShadow": {
+    "pid": 41234,
+    "scope": "process",
+    "sampleRate": 0.1,
+    "counts": {
+      "physicalSelected": 15,
+      "physicalStale": 0,
+      "physicalFallback": 0,
+      "physicalReadError": 0,
+      "sampled": 15,
+      "wholeRecord": 2,
+      "partial": 118,
+      "shed": 0,
+      "match": 15,
+      "mismatch": 0,
+      "refused": 0,
+      "error": 0,
+      "physicalOutcomes": { "match": 15, "mismatch": 0, "refused": 0, "error": 0 },
+      "pending": 0
+    }
+  }
+}
+```
+
+The sampler picks a mutation on one tournament with probability `sampleRate`. A picked mutation is checked only when
+it ran on the whole record: after the answer, the same methods are run again on a partial record and the draws
+compared. A picked mutation that was read and saved partly is counted (`partial`) and not checked, because it already
+ran on a partial record and there is no whole record to compare against. The sampler never takes a write off the
+partial path. Through CFS 5.7.6 it did: a picked write was loaded and saved whole, so at a rate of `0.1` about one
+write in ten on a pilot was a whole-record write.
+
+| Count                                                    | Means                                                                                                       | Expect                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `sampled`                                                | picked, and checked on a partial record                                                                     | about `sampleRate` of eligible writes  |
+| `wholeRecord`                                            | picked, but the mutation needs the whole record: nothing to check                                           | some                                   |
+| `partial`                                                | picked, but the mutation was read and saved partly: nothing to compare against                              | grows with scoring on the pilots       |
+| `match`                                                  | the partial run left the same draws as the save                                                             | close to `sampled` once `pending` is 0 |
+| `mismatch`, `refused`, `error`                           | the partial run differed, was refused, or threw; each is also an error in the log                           | `0`; report any                        |
+| `shed`                                                   | checks dropped because too many were waiting                                                                | `0` outside a burst                    |
+| `pending`                                                | checks picked and not yet finished                                                                          | `0` at rest                            |
+| `physicalSelected`                                       | the partial record was read from the shard rows                                                             | informational                          |
+| `physicalStale`, `physicalFallback`, `physicalReadError` | it was cut from the fetched record instead: rows at another revision, a read not served, a read that failed | informational                          |
+| `physicalOutcomes`                                       | the outcomes of the checks counted in `physicalSelected`                                                    | no `mismatch`, `refused` or `error`    |
+
+These counts are per process and are lost on restart, like the partial-save counters.
 
 ### How to tell it worked
 
@@ -271,6 +344,36 @@ bytes`, `revision` changing).
 - `GET /admin/shard-drift` shows `partialSaves.counts.saved` growing, `failed` and `narrowingMisses` at `0`, and `open`
   at `0`.
 - Directors see nothing different. TMX and the public views read the same records as before.
+
+## Every tournament, on a development host
+
+A production host reads and saves partly only the tournaments named in `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS`. A
+development host can cover every tournament without a list:
+
+```bash
+APP_MODE=development
+CFS_PHYSICAL_FOOTPRINT_READS=true
+CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*
+CFS_PARTIAL_SHARD_MUTATIONS=true
+CFS_NARROWED_SHARD_WRITES=shadow
+```
+
+- `*` is accepted by a process that is not a production build (`NODE_ENV` other than `production`: tests and local
+  stacks), and by a production build only where `APP_MODE` is exactly `development`. A development host that runs the
+  production build has both.
+- Every other production build refuses it, one with `APP_MODE` missing or misspelt included, and logs
+  `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments`. Ids named beside the `*`
+  still count.
+- A production build that accepts it logs
+  `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*: every tournament is read partly (APP_MODE=development)` once at start,
+  and `GET /admin/shard-drift` shows `partialSaves.tournaments` as `"all"`.
+- A tournament that is not sharded is still loaded and saved whole. Its partial read finds no shards and gives way,
+  which costs one extra read per write and is counted in `fallback`. On such a host `fallback` therefore grows with
+  writes to unsharded tournaments, and is not a sign of trouble. With `shard-new-tournaments.sql` installed, every
+  tournament created on the host is sharded, and read and saved partly from its first write.
+- `APP_MODE` describes the host, not the data it holds. A host with `APP_MODE=development` that points at a
+  production database would read every tournament in it partly. Keep `APP_MODE=production` wherever production data
+  is served.
 
 ## One tournament: opt in, check, revert
 
@@ -392,7 +495,8 @@ Then, with or without the sentinel:
   from the shard tables. Returning to a document is always done by the server (`revert`, or
   `return-sharded-tournaments.mjs`).
 - Do not run `shard-every-tournament.sql` on production. It is for test environments.
-- Do not set `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*` in production. It is refused.
+- Do not set `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*` in production. It is refused. Do not set `APP_MODE=development`
+  on a production host to get round that.
 - Do not edit or delete rows in `tournament_shells`, `tournament_rosters`, `draw_definitions` or `match_up_index`, or
   set `tournaments.data` by hand, for a sharded tournament.
 - Do not drop the `tournaments_shard_sync` or `tournaments_shard_authority` trigger by hand while any tournament is

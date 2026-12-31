@@ -1,3 +1,4 @@
+import { physicalFootprintScope } from 'src/storage/postgres/physicalFootprintScope';
 import { tools } from 'competition-factory';
 import { appendFileSync } from 'node:fs';
 import { Logger } from '@nestjs/common';
@@ -45,10 +46,14 @@ export interface PartialFetch {
 }
 
 /**
- * This process's counts since it started. Each mutation that reaches the partial path (flag on, one tournament with a
- * physical reader) lands in exactly one of `partial`, `wholeRecord`, `unsupported`, `fallback` or `quarantined`; each
- * `partial` read is then saved as exactly one of `saved`, `refused` or `failed`. `narrowed`: saves that sent only the
- * rows the notices named. `narrowingMisses`: saves with at least one shadow miss; `missedRows`: the rows among them.
+ * This process's counts since it started. Each mutation on a tournament the partial path serves (flag on, one
+ * tournament with a physical reader) lands in exactly one of `partial`, `wholeRecord`, `unsupported`, `fallback`,
+ * `quarantined` or `assertedWhole`; each `partial` read is then saved as exactly one of `saved`, `refused` or `failed`.
+ * `narrowed`: saves that sent only the rows the notices named. `narrowingMisses`: saves with at least one shadow miss;
+ * `missedRows`: the rows among them.
+ *
+ * `assertedWhole` is an operator command: the caller took it off the partial path before it was asked
+ * (`countAssertedWholeRecord`), and without the count every write made at the operator desk was in none at all.
  */
 const stats = {
   partial: 0,
@@ -62,6 +67,7 @@ const stats = {
   unsupported: 0,
   fallback: 0,
   quarantined: 0,
+  assertedWhole: 0,
 };
 
 export type PartialShardMutationCounts = typeof stats;
@@ -72,14 +78,17 @@ export function partialShardMutationStats(): PartialShardMutationCounts {
 
 /**
  * The operator's view of the counts (GET /admin/shard-drift, the load window): per process, so `pid` says which one,
- * with the settings that decide whether they can move at all.
+ * with the settings that decide whether they can move at all. `tournaments` is how many tournaments the process has a
+ * physical reader for: the number of ids named, or `all` (physicalFootprintScope.ts).
  */
 export function partialShardMutationSnapshot(env: Record<string, string | undefined> = process.env) {
+  const footprint = physicalFootprintScope(env);
   return {
     pid: process.pid,
     scope: 'process' as const,
     enabled: partialShardMutationsEnabled(env),
     narrowing: narrowedShardWrites(env),
+    tournaments: footprint.every ? ('all' as const) : footprint.tournamentIds.length,
     counts: partialShardMutationStats(),
   };
 }
@@ -125,6 +134,42 @@ function drawEventBindings(methods: any[]): Record<string, string> | undefined {
   return bindings;
 }
 
+/** The tournament and its reader, when the partial path serves this mutation at all: flag on, one tournament, a reader. */
+function servedPartly({
+  methods,
+  tournamentIds,
+  storage,
+}: {
+  methods: any[];
+  tournamentIds: string[];
+  storage: Pick<ITournamentStorage, 'readerForTournament'>;
+}) {
+  if (!partialShardMutationsEnabled() || tournamentIds.length !== 1 || !methods?.length) return undefined;
+  const [tournamentId] = tournamentIds;
+  const read = storage.readerForTournament?.(tournamentId);
+  return read ? { tournamentId, read } : undefined;
+}
+
+/**
+ * An operator command asserts a precondition on the whole record, whatever its footprint says. The partial path is then
+ * never asked, so the mutation is counted here, and only where the partial path would have served it (the same test as
+ * `fetchPartialForMutation` makes first). It changes nothing about which path the mutation takes.
+ */
+export function countAssertedWholeRecord({
+  methods,
+  tournamentIds,
+  storage,
+}: {
+  methods: any[];
+  tournamentIds: string[];
+  storage: Pick<ITournamentStorage, 'readerForTournament'>;
+}) {
+  const served = servedPartly({ methods, tournamentIds, storage });
+  if (!served) return;
+  stats.assertedWhole += 1;
+  writeEvidence(`precondition ${served.tournamentId} ${methods.map(({ method }) => method).join(',')}`);
+}
+
 /**
  * Inside the lock, in place of the whole-record fetch. Undefined means: fetch the whole record. `methods` must be
  * final (references resolved from match_up_index), since the footprint is planned from them before anything is read.
@@ -138,10 +183,9 @@ export async function fetchPartialForMutation({
   tournamentIds: string[];
   storage: Pick<ITournamentStorage, 'readerForTournament' | 'shardDriftQuarantined'>;
 }): Promise<PartialFetch | undefined> {
-  if (!partialShardMutationsEnabled() || tournamentIds.length !== 1 || !methods?.length) return undefined;
-  const [tournamentId] = tournamentIds;
-  const read = storage.readerForTournament?.(tournamentId);
-  if (!read) return undefined;
+  const served = servedPartly({ methods, tournamentIds, storage });
+  if (!served) return undefined;
+  const { tournamentId, read } = served;
 
   const names = methods.map(({ method }) => method).join(',');
   if (await quarantined(storage, tournamentId)) {
