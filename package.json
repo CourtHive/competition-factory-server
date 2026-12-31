@@ -2,7 +2,7 @@
   "name": "competition-factory-server",
   "packageManager": "pnpm@12.31.0",
   "private": true,
-  "version": "5.8.0",
+  "version": "5.9.0",
   "description": "Server for the CourtHive competition management platform: stores CODES tournament records and runs every change through competition-factory",
   "license": "MIT",
   "engines": {
