@@ -31,17 +31,18 @@ import {
   scheduleShardShadow,
 } from '../../helpers/executionQueueShadow';
 import {
+  countWholeRecordByRequest,
   fetchPartialForMutation,
   narrowedShardWrites,
   partialShardMutationsEnabled,
   recordPartialSaveEvidence,
 } from '../../helpers/executionQueuePartial';
 
+import type { PartialFetch, WholeRecordReason } from '../../helpers/executionQueuePartial';
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
 import type { ProjectionIntent } from '../../projection/projectionTypes';
-import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
 import type { WriteScope } from '../../helpers/writeScope';
@@ -188,7 +189,7 @@ export async function executionQueue(
               methods,
               tournamentIds,
               storage,
-              wholeRecord: !!assertion || sampled,
+              wholeRecord: wholeRecordReason(!!assertion, sampled),
               captureRevision: !!(assertion || shadowTransaction),
             });
             if (result.error) return result;
@@ -434,10 +435,16 @@ export async function executionQueue(
   }
 }
 
+/** An operator precondition asserts on the whole record, and a shadow-sampled mutation compares against it. */
+function wholeRecordReason(asserted: boolean, sampled: boolean): WholeRecordReason | undefined {
+  if (asserted) return 'precondition';
+  return sampled ? 'sampled' : undefined;
+}
+
 /**
  * The locked fetch. PARTIAL SHARD MUTATIONS (off by default; executionQueuePartial.ts): only the part of a sharded
- * tournament the footprint names, saved back as that part by `saveMutated`. Never when the whole record is needed: an
- * operator precondition asserts on it, and a shadow-sampled mutation compares against it.
+ * tournament the footprint names, saved back as that part by `saveMutated`. Never when the whole record is needed
+ * (`wholeRecord` says why); such a mutation is counted, so the partial path's counts still cover every write.
  */
 async function fetchForMutation({
   methods,
@@ -449,9 +456,10 @@ async function fetchForMutation({
   methods: any[];
   tournamentIds: string[];
   storage: TournamentStorageService;
-  wholeRecord: boolean;
+  wholeRecord: WholeRecordReason | undefined;
   captureRevision: boolean;
 }): Promise<{ result: any; partial?: PartialFetch }> {
+  if (wholeRecord) countWholeRecordByRequest({ reason: wholeRecord, methods, tournamentIds, storage });
   const partial = wholeRecord ? undefined : await fetchPartialForMutation({ methods, tournamentIds, storage });
   if (partial) return { result: partial, partial };
   const result = await storage.fetchTournamentRecords(

@@ -84,6 +84,20 @@ export function shardShadowStats() {
   return { ...stats, physicalOutcomes: { ...physicalOutcomes }, pending };
 }
 
+/**
+ * The operator's view of the counts (GET /admin/shard-drift): per process, so `pid` says which one, with the rate that
+ * decides whether they can move at all. `sampled` mutations ran on the whole record; `match`, `mismatch`, `refused` and
+ * `error` are the checks that finished.
+ */
+export function shardShadowSnapshot() {
+  return {
+    pid: process.pid,
+    scope: 'process' as const,
+    sampleRate: shardShadowSampleRate(),
+    counts: shardShadowStats(),
+  };
+}
+
 export function resetShardShadowStats() {
   for (const key of Object.keys(stats)) stats[key] = 0;
   for (const key of Object.keys(physicalOutcomes)) physicalOutcomes[key] = 0;

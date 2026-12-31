@@ -50,6 +50,8 @@ const NO_PARTIAL_PATH = {
   unsupported: 0,
   fallback: 0,
   quarantined: 0,
+  sampledWhole: 0,
+  assertedWhole: 0,
 };
 
 /**

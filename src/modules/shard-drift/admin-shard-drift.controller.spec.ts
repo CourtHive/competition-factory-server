@@ -3,6 +3,7 @@ import {
   recordPartialSaveEvidence,
   resetPartialShardMutationStats,
 } from '../factory/helpers/executionQueuePartial';
+import { resetShardShadowStats, shardShadowStats } from '../factory/helpers/executionQueueShadow';
 import { AdminShardDriftController } from './admin-shard-drift.controller';
 import type { ShardDriftSentinel } from './shard-drift.sentinel';
 
@@ -24,7 +25,10 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
     ...(misses && { misses }),
   });
 
-  beforeEach(() => resetPartialShardMutationStats());
+  beforeEach(() => {
+    resetPartialShardMutationStats();
+    resetShardShadowStats();
+  });
   afterEach(() => {
     vi.unstubAllEnvs();
     resetPartialShardMutationStats();
@@ -34,6 +38,7 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
     vi.stubEnv('CFS_NARROWED_SHARD_WRITES', 'shadow');
     vi.stubEnv('CFS_TEST_PARTIAL_MUTATION_LOG', '');
+    vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0.25');
 
     // the fence: a quarantined tournament is sent down the whole-record path, and counted
     const methods = [
@@ -66,8 +71,18 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
         unsupported: 0,
         fallback: 0,
         quarantined: 1,
+        sampledWhole: 0,
+        assertedWhole: 0,
       },
     });
+    // the shadow sampler's counts, which nothing else reports: this process's, with the rate that lets them move
+    expect(body.shardShadow).toEqual({
+      pid: process.pid,
+      scope: 'process',
+      sampleRate: 0.25,
+      counts: shardShadowStats(),
+    });
+    expect(body.shardShadow.counts).toMatchObject({ sampled: 0, match: 0, mismatch: 0, refused: 0, error: 0 });
     // the fence's figure, as before, is the same count
     expect(body.fence).toEqual({ partialSavesDowngraded: 1 });
     expect(body.sentinel).toEqual({ enabled: false, ticks: 0 });
@@ -77,7 +92,9 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
   it('says partial saves are off when the flag is', async () => {
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', '');
     vi.stubEnv('CFS_NARROWED_SHARD_WRITES', '');
-    const { partialSaves }: any = await controller.status();
+    vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '');
+    const { partialSaves, shardShadow }: any = await controller.status();
     expect(partialSaves).toMatchObject({ enabled: false, narrowing: 'off', counts: { saved: 0, quarantined: 0 } });
+    expect(shardShadow).toMatchObject({ sampleRate: 0, counts: { sampled: 0 } });
   });
 });

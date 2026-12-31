@@ -312,9 +312,11 @@ before the row is marked `alerted_at`; a tick that fails to commit alerts again 
   and the walk's state. Beside them, `partialSaves`: this process's partial-save counters (`pid`, whether
   `CFS_PARTIAL_SHARD_MUTATIONS` is on, the `CFS_NARROWED_SHARD_WRITES` mode, and `counts`: `partial`, `saved`,
   `refused`, `failed`, `narrowed`, `narrowingMisses`, `missedRows`, `wholeRecord`, `unsupported`, `fallback`,
-  `quarantined`), explained in the
+  `quarantined`, `sampledWhole`, `assertedWhole`), explained in the
   [runbook](./sharding-operations.md#the-partial-save-counters). A load-profile window reports the same counts
-  for the window only (`partialSaves`, `src/modules/telemetry/LOAD_WINDOWS.md`).
+  for the window only (`partialSaves`, `src/modules/telemetry/LOAD_WINDOWS.md`). And `shardShadow`: this
+  process's shadow-check counts and `SHARD_SHADOW_SAMPLE_RATE`
+  ([runbook](./sharding-operations.md#the-shadow-samplers-counts)).
 - `POST /admin/shard-drift/tick`: one tick now, even with the timer off. Bounded like any tick.
 - `POST /admin/shard-drift/:tournamentId/clear`: clear the quarantine once the rows are repaired.
   Refused with `outcome: "still-drifting"` while the drift view still finds the tournament; the
