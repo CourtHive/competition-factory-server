@@ -100,6 +100,12 @@ d('shard-new-tournaments.sql (real Postgres)', () => {
     expect(await sharded(existing.tournamentId)).toBe(false);
     expect(await storedRecord(pool, existing.tournamentId)).toEqual(existing);
 
+    // Nor does a later save of it: the default acts when a tournament's row is created, never on a write to one.
+    existing = { ...structuredClone(existing), tournamentName: 'Saved again' };
+    expect(await save(existing)).toBe(true);
+    expect(await sharded(existing.tournamentId)).toBe(false);
+    expect(await storedRecord(pool, existing.tournamentId)).toEqual(existing);
+
     const created = generate();
     expect(await save(created)).toBe(true);
     expect(await sharded(created.tournamentId)).toBe(true);

@@ -68,6 +68,17 @@ describe('shard shadow', () => {
     expect(sampleShardShadow([tournamentId], methods, () => 0.2)).toBe(true);
   });
 
+  it('counts and does not check a mutation that was read partly', async () => {
+    const { tournamentRecord, tournamentId, methods } = scoreFirstMatchUp();
+    const tournamentRecords = { [tournamentId]: tournamentRecord };
+    const plan = await planShardShadow({ methods, tournamentIds: [tournamentId], tournamentRecords, readPartly: true });
+    expect(plan).toBeUndefined();
+    expect(shardShadowStats()).toMatchObject({ partial: 1, sampled: 0, wholeRecord: 0, pending: 0 });
+    // the same mutation read whole is planned
+    expect(await planShardShadow({ methods, tournamentIds: [tournamentId], tournamentRecords })).toBeDefined();
+    expect(shardShadowStats()).toMatchObject({ partial: 1, sampled: 1 });
+  });
+
   it('skips a queue whose footprint needs the whole record, and multi-tournament queues', async () => {
     const { tournamentRecord, tournamentId } = scoreFirstMatchUp();
     const tournamentRecords = { [tournamentId]: tournamentRecord };

@@ -71,7 +71,6 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
         unsupported: 0,
         fallback: 0,
         quarantined: 1,
-        sampledWhole: 0,
         assertedWhole: 0,
       },
     });
@@ -82,7 +81,7 @@ describe('GET /admin/shard-drift: partial-save counters', () => {
       sampleRate: 0.25,
       counts: shardShadowStats(),
     });
-    expect(body.shardShadow.counts).toMatchObject({ sampled: 0, match: 0, mismatch: 0, refused: 0, error: 0 });
+    expect(body.shardShadow.counts).toMatchObject({ sampled: 0, partial: 0, match: 0, mismatch: 0, error: 0 });
     // the fence's figure, as before, is the same count
     expect(body.fence).toEqual({ partialSavesDowngraded: 1 });
     expect(body.sentinel).toEqual({ enabled: false, ticks: 0 });

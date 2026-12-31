@@ -159,7 +159,9 @@ psql -v ON_ERROR_STOP=1 ... -f src/scripts/sharding/shard-new-tournaments.sql
 ```
 
 It refuses, changing nothing, unless step 1 has run. Tournaments created afterwards are sharded from their first
-write. Existing tournaments stay as they are.
+write. Existing tournaments stay as they are, however often they are saved: the default acts when a tournament's row
+is created, never on a later write. To shard an existing one, opt it in
+([One tournament: opt in, check, revert](#one-tournament-opt-in-check-revert)).
 
 ### Restarting
 
@@ -231,7 +233,6 @@ Factory-Server process that answered, since it started.
       "unsupported": 3,
       "fallback": 0,
       "quarantined": 0,
-      "sampledWhole": 17,
       "assertedWhole": 9
     }
   }
@@ -244,7 +245,7 @@ The same figures, counted only for the window, are in a load-profile window's `p
 (`src/modules/telemetry/LOAD_WINDOWS.md`).
 
 Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`,
-`quarantined`, `sampledWhole` or `assertedWhole`, and each `partial` once more in `saved`, `refused` or `failed`:
+`quarantined` or `assertedWhole`, and each `partial` once more in `saved`, `refused` or `failed`:
 
 | Count                           | Means                                                                              | Expect                                                           |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -258,15 +259,13 @@ Each mutation on a named, sharded tournament is counted once in `partial`, `whol
 | `unsupported`                   | a footprint the partial path does not serve                                        | some                                                             |
 | `fallback`                      | the partial read gave up and the whole record was used                             | near `0`                                                         |
 | `quarantined`                   | the tournament is quarantined: loaded and saved whole                              | `0`; anything else means an open quarantine                      |
-| `sampledWhole`                  | the shadow sampler picked the mutation: loaded and saved whole, then checked       | about `SHARD_SHADOW_SAMPLE_RATE` of the writes; `0` at rate 0    |
 | `assertedWhole`                 | a match desk command (`POST /operator/…`): it asserts on the whole record first    | every write made from the match desk                             |
 
 `fence.partialSavesDowngraded` is the same figure as `quarantined`.
 
-`sampledWhole` and `assertedWhole` are decided before the mutation's footprint is planned, so each also holds its
-share of the mutations that would otherwise have counted as `wholeRecord`, `unsupported`, `fallback` or `quarantined`.
-Through CFS 5.7.6 neither was counted: a write the sampler picked, and every write from the match desk, moved no count,
-and `partial` read lower than the writes made.
+`assertedWhole` is decided before the mutation's footprint is planned, so it also holds its share of the mutations
+that would otherwise have counted as `wholeRecord`, `unsupported`, `fallback` or `quarantined`. Through CFS 5.7.6 it
+was not counted: every write from the match desk moved no count, and `partial` read lower than the writes made.
 
 A flag that is on with every count still `0` after scoring on a pilot means the pilots are not reaching the partial
 path: check `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` and that the restart took.
@@ -289,6 +288,7 @@ that answered, since it started, and the rate it runs at.
       "physicalReadError": 0,
       "sampled": 15,
       "wholeRecord": 2,
+      "partial": 118,
       "shed": 0,
       "match": 15,
       "mismatch": 0,
@@ -301,15 +301,18 @@ that answered, since it started, and the rate it runs at.
 }
 ```
 
-The sampler picks a mutation on one tournament with probability `sampleRate`. A picked mutation loads and saves the
-**whole record**, also on a tournament that is otherwise saved partly; after the answer, the same methods are run
-again on a partial record and the draws compared. So at a rate of `0.1` about one write in ten on a pilot is a
-whole-record write: `partialSaves.counts.sampledWhole` counts them.
+The sampler picks a mutation on one tournament with probability `sampleRate`. A picked mutation is checked only when
+it ran on the whole record: after the answer, the same methods are run again on a partial record and the draws
+compared. A picked mutation that was read and saved partly is counted (`partial`) and not checked, because it already
+ran on a partial record and there is no whole record to compare against. The sampler never takes a write off the
+partial path. Through CFS 5.7.6 it did: a picked write was loaded and saved whole, so at a rate of `0.1` about one
+write in ten on a pilot was a whole-record write.
 
 | Count                                                    | Means                                                                                                       | Expect                                 |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | `sampled`                                                | picked, and checked on a partial record                                                                     | about `sampleRate` of eligible writes  |
 | `wholeRecord`                                            | picked, but the mutation needs the whole record: nothing to check                                           | some                                   |
+| `partial`                                                | picked, but the mutation was read and saved partly: nothing to compare against                              | grows with scoring on the pilots       |
 | `match`                                                  | the partial run left the same draws as the save                                                             | close to `sampled` once `pending` is 0 |
 | `mismatch`, `refused`, `error`                           | the partial run differed, was refused, or threw; each is also an error in the log                           | `0`; report any                        |
 | `shed`                                                   | checks dropped because too many were waiting                                                                | `0` outside a burst                    |

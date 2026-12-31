@@ -31,18 +31,18 @@ import {
   scheduleShardShadow,
 } from '../../helpers/executionQueueShadow';
 import {
-  countWholeRecordByRequest,
+  countAssertedWholeRecord,
   fetchPartialForMutation,
   narrowedShardWrites,
   partialShardMutationsEnabled,
   recordPartialSaveEvidence,
 } from '../../helpers/executionQueuePartial';
 
-import type { PartialFetch, WholeRecordReason } from '../../helpers/executionQueuePartial';
 import type { TournamentStorageService } from 'src/storage/tournament-storage.service';
 import type { ShadowBatch, ShadowPlan } from '../../helpers/executionQueueShadow';
 import type { DrawIntegrityBatch } from '../../helpers/executionQueueIntegrity';
 import type { ProjectionIntent } from '../../projection/projectionTypes';
+import type { PartialFetch } from '../../helpers/executionQueuePartial';
 import type { IProjectionOutboxStorage } from 'src/storage/interfaces';
 import type { AuditService } from 'src/modules/audit/audit.service';
 import type { WriteScope } from '../../helpers/writeScope';
@@ -189,7 +189,7 @@ export async function executionQueue(
               methods,
               tournamentIds,
               storage,
-              wholeRecord: wholeRecordReason(!!assertion, sampled),
+              asserted: !!assertion,
               captureRevision: !!(assertion || shadowTransaction),
             });
             if (result.error) return result;
@@ -204,12 +204,14 @@ export async function executionQueue(
             const loaded = loadForMutation(mutationEngine, result.tournamentRecords, partial);
             if (loaded.error) return loaded;
             // Before the queue runs: it mutates the fetched records in place, and the shadow needs them as fetched.
+            // A sampled mutation that was read partly is counted and not checked; sampling never forces the whole record.
             if (sampled)
               shadowPlan = await planShardShadow({
                 transaction: shadowTransaction,
                 methods,
                 tournamentIds,
                 tournamentRecords: result.tournamentRecords,
+                readPartly: !!partial,
               });
             // ROLLBACK OFF, whatever the caller sent. A refused queue is never saved, and its records are discarded with
             // this request, so the stored record already is the rollback; an in-memory snapshot would only copy every
@@ -435,32 +437,27 @@ export async function executionQueue(
   }
 }
 
-/** An operator precondition asserts on the whole record, and a shadow-sampled mutation compares against it. */
-function wholeRecordReason(asserted: boolean, sampled: boolean): WholeRecordReason | undefined {
-  if (asserted) return 'precondition';
-  return sampled ? 'sampled' : undefined;
-}
-
 /**
  * The locked fetch. PARTIAL SHARD MUTATIONS (off by default; executionQueuePartial.ts): only the part of a sharded
- * tournament the footprint names, saved back as that part by `saveMutated`. Never when the whole record is needed
- * (`wholeRecord` says why); such a mutation is counted, so the partial path's counts still cover every write.
+ * tournament the footprint names, saved back as that part by `saveMutated`. Never for an operator command (`asserted`):
+ * its precondition asserts on the whole record. Such a mutation is counted, so the partial path's counts still cover
+ * every write. The shadow sampler does not decide the path: a sampled mutation is read partly like any other.
  */
 async function fetchForMutation({
   methods,
   tournamentIds,
   storage,
-  wholeRecord,
+  asserted,
   captureRevision,
 }: {
   methods: any[];
   tournamentIds: string[];
   storage: TournamentStorageService;
-  wholeRecord: WholeRecordReason | undefined;
+  asserted: boolean;
   captureRevision: boolean;
 }): Promise<{ result: any; partial?: PartialFetch }> {
-  if (wholeRecord) countWholeRecordByRequest({ reason: wholeRecord, methods, tournamentIds, storage });
-  const partial = wholeRecord ? undefined : await fetchPartialForMutation({ methods, tournamentIds, storage });
+  if (asserted) countAssertedWholeRecord({ methods, tournamentIds, storage });
+  const partial = asserted ? undefined : await fetchPartialForMutation({ methods, tournamentIds, storage });
   if (partial) return { result: partial, partial };
   const result = await storage.fetchTournamentRecords(
     captureRevision ? { tournamentIds, captureRevision: true } : { tournamentIds },
