@@ -6,10 +6,12 @@ import { installDualWriteLayout, setDualWriteLayout } from 'src/storage/postgres
 import { PostgresParticipationStorage } from 'src/storage/postgres/postgres-participation.storage';
 import { commandFingerprint, CommandReceipts } from 'src/storage/postgres/commandReceipts';
 import { PostgresTournamentStorage } from 'src/storage/postgres/postgres-tournament.storage';
+import { resetShardShadowStats, shardShadowStats } from '../../helpers/executionQueueShadow';
 import { PostgresCalendarStorage } from 'src/storage/postgres/postgres-calendar.storage';
 import { readTournamentRows } from 'src/storage/postgres/tournamentRows';
 import { PostgresProviderStorage } from 'src/storage/postgres/postgres-provider.storage';
 import { TournamentStorageService } from 'src/storage/tournament-storage.service';
+import { operatorScorePrecondition } from 'src/modules/operator/scoreRequest';
 import { FactoryService } from 'src/modules/factory/factory.service';
 import { getPostgresConfig } from 'src/storage/postgres/postgres.config';
 import { mocksEngine, tournamentEngine } from 'competition-factory';
@@ -327,6 +329,49 @@ function partialShardMutations(writePath: 'off' | 'on') {
     expect(partialShardMutationStats()).toMatchObject({ partial: 0, wholeRecord: 1 });
     expect(fetch).toHaveBeenCalledOnce();
     expect(partial).toEqual(whole);
+  });
+
+  // Before these were counted, a tenth of the writes at SHARD_SHADOW_SAMPLE_RATE=0.1 and every operator-desk write on
+  // a tournament that is saved partly were in no count: the counts read as if the tournament had fewer writes.
+  it.each([
+    ['the shadow sampler picks', 'sampledWhole'],
+    ['carries an operator precondition', 'assertedWhole'],
+  ] as const)('a mutation that %s loads the whole record and is counted as %s', async (_what, counted) => {
+    configure(false);
+    await prepare();
+    await execute(command([score()]));
+    const whole = await settled();
+
+    configure(true);
+    await prepare();
+    resetShardShadowStats();
+    const payload: any = command([score()]);
+    if (counted === 'assertedWhole') payload[operatorScorePrecondition] = async () => undefined;
+    else vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '1');
+    const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
+    try {
+      expect(await execute(payload)).toMatchObject({ success: true });
+    } finally {
+      vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
+    }
+
+    // off the partial path, and in exactly one count
+    const noCount = Object.fromEntries(Object.keys(partialShardMutationStats()).map((name) => [name, 0]));
+    expect(partialShardMutationStats()).toEqual({ ...noCount, [counted]: 1 });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await settled()).toEqual(whole);
+    // the sampler then ran the same methods on a partial record and found the same draw
+    if (counted === 'sampledWhole')
+      await vi.waitFor(() =>
+        expect(shardShadowStats()).toMatchObject({
+          pending: 0,
+          sampled: 1,
+          match: 1,
+          mismatch: 0,
+          refused: 0,
+          error: 0,
+        }),
+      );
   });
 
   it.each(['document', 'dual-write'] as const)(

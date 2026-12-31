@@ -201,7 +201,9 @@ to keep an old value and to miss new ones. To change a setting:
   - `partial save of tournament … not written`: a partial save lost a race and was refused. The client retries. An
     occasional line under concurrent scoring is expected; a steady stream on one tournament is not.
   - `FENCED (…)`: should never appear with grants off.
-  - `ShardShadow` errors (`mismatch`, `refused`, `error`): only when `SHARD_SHADOW_SAMPLE_RATE` is above 0.
+  - `ShardShadow` errors (`mismatch`, `refused`, `error`): only when `SHARD_SHADOW_SAMPLE_RATE` is above 0. A check
+    that agrees is logged at debug level only; every outcome is counted (see
+    [The shadow sampler's counts](#the-shadow-samplers-counts)).
   - `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production`: the list was not filled in.
 - **Mutation errors and latency** on the pilots, against the same tournaments the day before.
 
@@ -228,7 +230,9 @@ Factory-Server process that answered, since it started.
       "wholeRecord": 14,
       "unsupported": 3,
       "fallback": 0,
-      "quarantined": 0
+      "quarantined": 0,
+      "sampledWhole": 17,
+      "assertedWhole": 9
     }
   }
 }
@@ -239,8 +243,8 @@ which process answered. With more than one process, read each (or sum what you r
 The same figures, counted only for the window, are in a load-profile window's `partialSaves`
 (`src/modules/telemetry/LOAD_WINDOWS.md`).
 
-Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`
-or `quarantined`, and each `partial` once more in `saved`, `refused` or `failed`:
+Each mutation on a named, sharded tournament is counted once in `partial`, `wholeRecord`, `unsupported`, `fallback`,
+`quarantined`, `sampledWhole` or `assertedWhole`, and each `partial` once more in `saved`, `refused` or `failed`:
 
 | Count                           | Means                                                                              | Expect                                                           |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -254,11 +258,67 @@ or `quarantined`, and each `partial` once more in `saved`, `refused` or `failed`
 | `unsupported`                   | a footprint the partial path does not serve                                        | some                                                             |
 | `fallback`                      | the partial read gave up and the whole record was used                             | near `0`                                                         |
 | `quarantined`                   | the tournament is quarantined: loaded and saved whole                              | `0`; anything else means an open quarantine                      |
+| `sampledWhole`                  | the shadow sampler picked the mutation: loaded and saved whole, then checked       | about `SHARD_SHADOW_SAMPLE_RATE` of the writes; `0` at rate 0    |
+| `assertedWhole`                 | a match desk command (`POST /operator/…`): it asserts on the whole record first    | every write made from the match desk                             |
 
 `fence.partialSavesDowngraded` is the same figure as `quarantined`.
 
+`sampledWhole` and `assertedWhole` are decided before the mutation's footprint is planned, so each also holds its
+share of the mutations that would otherwise have counted as `wholeRecord`, `unsupported`, `fallback` or `quarantined`.
+Through CFS 5.7.6 neither was counted: a write the sampler picked, and every write from the match desk, moved no count,
+and `partial` read lower than the writes made.
+
 A flag that is on with every count still `0` after scoring on a pilot means the pilots are not reaching the partial
 path: check `CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS` and that the restart took.
+
+### The shadow sampler's counts
+
+The same answer carries `shardShadow`: the counts of the shadow check (`SHARD_SHADOW_SAMPLE_RATE`) for the process
+that answered, since it started, and the rate it runs at.
+
+```json
+{
+  "shardShadow": {
+    "pid": 41234,
+    "scope": "process",
+    "sampleRate": 0.1,
+    "counts": {
+      "physicalSelected": 15,
+      "physicalStale": 0,
+      "physicalFallback": 0,
+      "physicalReadError": 0,
+      "sampled": 15,
+      "wholeRecord": 2,
+      "shed": 0,
+      "match": 15,
+      "mismatch": 0,
+      "refused": 0,
+      "error": 0,
+      "physicalOutcomes": { "match": 15, "mismatch": 0, "refused": 0, "error": 0 },
+      "pending": 0
+    }
+  }
+}
+```
+
+The sampler picks a mutation on one tournament with probability `sampleRate`. A picked mutation loads and saves the
+**whole record**, also on a tournament that is otherwise saved partly; after the answer, the same methods are run
+again on a partial record and the draws compared. So at a rate of `0.1` about one write in ten on a pilot is a
+whole-record write: `partialSaves.counts.sampledWhole` counts them.
+
+| Count                                                    | Means                                                                                                       | Expect                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `sampled`                                                | picked, and checked on a partial record                                                                     | about `sampleRate` of eligible writes  |
+| `wholeRecord`                                            | picked, but the mutation needs the whole record: nothing to check                                           | some                                   |
+| `match`                                                  | the partial run left the same draws as the save                                                             | close to `sampled` once `pending` is 0 |
+| `mismatch`, `refused`, `error`                           | the partial run differed, was refused, or threw; each is also an error in the log                           | `0`; report any                        |
+| `shed`                                                   | checks dropped because too many were waiting                                                                | `0` outside a burst                    |
+| `pending`                                                | checks picked and not yet finished                                                                          | `0` at rest                            |
+| `physicalSelected`                                       | the partial record was read from the shard rows                                                             | informational                          |
+| `physicalStale`, `physicalFallback`, `physicalReadError` | it was cut from the fetched record instead: rows at another revision, a read not served, a read that failed | informational                          |
+| `physicalOutcomes`                                       | the outcomes of the checks counted in `physicalSelected`                                                    | no `mismatch`, `refused` or `error`    |
+
+These counts are per process and are lost on restart, like the partial-save counters.
 
 ### How to tell it worked
 

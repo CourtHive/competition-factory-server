@@ -1,6 +1,7 @@
 import { BadRequestException, Controller, Get, HttpCode, HttpStatus, Param, Post, UseGuards } from '@nestjs/common';
 import { UserCtx, type UserContext } from '../account/auth/decorators/user-context.decorator';
 import { partialShardMutationSnapshot } from '../factory/helpers/executionQueuePartial';
+import { shardShadowSnapshot } from '../factory/helpers/executionQueueShadow';
 import { Roles } from '../account/auth/decorators/roles.decorator';
 import { RolesGuard } from '../account/auth/guards/role.guard';
 import { ShardDriftSentinel } from './shard-drift.sentinel';
@@ -11,7 +12,8 @@ const TOURNAMENT_ID = /^[\w.:-]{1,128}$/;
 /**
  * Super-admin surface for the drift sentinel (shard-drift.sentinel.ts): its counters and the open quarantines, one tick
  * on demand, and the operator's clear. The status also carries this process's partial-save counters
- * (executionQueuePartial.ts), the figures an operator turning CFS_PARTIAL_SHARD_MUTATIONS on watches beside the drift.
+ * (executionQueuePartial.ts), the figures an operator turning CFS_PARTIAL_SHARD_MUTATIONS on watches beside the drift,
+ * and the shadow sampler's (executionQueueShadow.ts), whose only other trace is a log line per check.
  */
 @Controller('admin/shard-drift')
 @UseGuards(RolesGuard)
@@ -20,8 +22,8 @@ export class AdminShardDriftController {
   constructor(private readonly sentinel: ShardDriftSentinel) {}
 
   /**
-   * The sentinel's counters and the partial-save counters (both this process: `partialSaves.pid`), the fence's count,
-   * and the open quarantines (database, every process).
+   * The sentinel's counters, the partial-save counters and the shadow sampler's (all this process:
+   * `partialSaves.pid`), the fence's count, and the open quarantines (database, every process).
    */
   @Get()
   async status() {
@@ -31,6 +33,7 @@ export class AdminShardDriftController {
       sentinel: this.sentinel.status(),
       fence: { partialSavesDowngraded: partialSaves.counts.quarantined },
       partialSaves,
+      shardShadow: shardShadowSnapshot(),
       ...(await this.sentinel.quarantines()),
     };
   }
