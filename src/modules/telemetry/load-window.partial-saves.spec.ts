@@ -7,6 +7,8 @@ it('reports partial saves made inside the window only', () => {
   resetPartialShardMutationStats();
   vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
   vi.stubEnv('CFS_TEST_PARTIAL_MUTATION_LOG', '');
+  vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'true');
+  vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS', 't');
   const service = new LoadWindowService({ connect: vi.fn() } as unknown as Pool);
   try {
     recordPartialSaveEvidence('t', { success: true } as any); // before the window: not counted in it
@@ -14,7 +16,7 @@ it('reports partial saves made inside the window only', () => {
     recordPartialSaveEvidence('t', { success: true } as any);
     recordPartialSaveEvidence('t', { error: 'x', refused: 'stale' } as any);
     const { partialSaves } = service.read(windowId, false);
-    expect(partialSaves).toMatchObject({ pid: process.pid, scope: 'process', enabled: true });
+    expect(partialSaves).toMatchObject({ pid: process.pid, scope: 'process', enabled: true, tournaments: 1 });
     expect(partialSaves.counts).toMatchObject({ saved: 1, refused: 1, failed: 0, quarantined: 0 });
 
     const reset = service.reset(windowId);

@@ -2,6 +2,7 @@ import { PostgresTournamentStorage } from './postgres-tournament.storage';
 import { readPhysicalFootprint } from './physicalFootprintReader';
 import { ShardBodyCache } from './shardBodyCache';
 import { tools } from 'competition-factory';
+import { Logger } from '@nestjs/common';
 
 vi.mock('./physicalFootprintReader', () => ({
   readPhysicalFootprint: vi.fn(async () => ({ kind: 'fallback', reason: 'unsupported-footprint' })),
@@ -9,6 +10,7 @@ vi.mock('./physicalFootprintReader', () => ({
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -54,4 +56,48 @@ it('drops a deleted tournament from its adapter cache as an explicit eviction', 
   expect(query).toHaveBeenCalledTimes(1);
   expect(cache.gauges()).toMatchObject({ entries: 1, tournaments: 1 });
   expect(cache.counters().get('live')?.evictions).toEqual({ budget: 0, revision: 0, explicit: 1 });
+});
+
+describe('`*` in the tournament list', () => {
+  const REFUSED = 'CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments';
+  const adapter = (ids: string, env: Record<string, string>) => {
+    vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_READS', 'true');
+    vi.stubEnv('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS', ids);
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    return { storage: new PostgresTournamentStorage({} as never), error, log };
+  };
+
+  it('gives every tournament a reader outside a production build, and says nothing', async () => {
+    const { storage, error, log } = adapter('*', { NODE_ENV: 'test', APP_MODE: 'production' });
+    const request = { footprint: {} } as never;
+    await storage.readerForTournament('anything')!(request);
+    expect(vi.mocked(readPhysicalFootprint).mock.calls[0][1]).toEqual({ footprint: {}, tournamentId: 'anything' });
+    expect(storage.readerForTournament('')).toBeUndefined();
+    expect(error).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('gives every tournament a reader in a production build on a development host, and says so once', async () => {
+    const { storage, error, log } = adapter('*', { NODE_ENV: 'production', APP_MODE: 'development' });
+    await storage.readerForTournament('anything')!({ footprint: {} } as never);
+    await storage.readerForTournament('another')!({ footprint: {} } as never);
+    const bound = vi.mocked(readPhysicalFootprint).mock.calls.map(([, request]) => request.tournamentId);
+    expect(bound).toEqual(['anything', 'another']);
+    expect(error).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain('every tournament is read partly');
+  });
+
+  it.each(['production', '', 'Development'])(
+    'refuses it in a production build where APP_MODE is %j: only the ids named get a reader',
+    (mode) => {
+      const { storage, error, log } = adapter('named,*', { NODE_ENV: 'production', APP_MODE: mode });
+      expect(storage.readerForTournament('anything')).toBeUndefined();
+      expect(storage.readerForTournament('named')).toEqual(expect.any(Function));
+      expect(error).toHaveBeenCalledExactlyOnceWith(REFUSED);
+      expect(log).not.toHaveBeenCalled();
+    },
+  );
 });

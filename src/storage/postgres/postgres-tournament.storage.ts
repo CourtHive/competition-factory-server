@@ -2,6 +2,7 @@ import { configuredShardBodyCache, shardCacheWritePathEnabled } from './shardBod
 import { footprintLocality } from 'src/modules/telemetry/footprintLocality';
 import { registerShardBodyCache } from './shardCacheObservation';
 import { readPhysicalFootprint } from './physicalFootprintReader';
+import { physicalFootprintScope } from './physicalFootprintScope';
 import { readTournamentRows } from './tournamentRows';
 import { fetchPhysicalShellMetadata } from './physicalShellMetadata';
 import { footprintRowsPayload, narrowingMisses } from './footprintWrite';
@@ -110,7 +111,8 @@ export class PostgresTournamentStorage implements ITournamentStorage {
   private readonly queuedRefusals = new Map<string, number>();
 
   private readonly physicalReaders = new Map<string, PhysicalFootprintReader>();
-  // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS: a reader for every tournament (tests and Guidon; refused in production)
+  // `*` in CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS, where it is accepted (physicalFootprintScope.ts): a reader for every
+  // tournament.
   private physicalReadersForAll = false;
   private physicalReaderCache: ReturnType<typeof configuredShardBodyCache>;
   // The one worker-local shard cache every physical reader of this adapter shares, if any.
@@ -124,18 +126,19 @@ export class PostgresTournamentStorage implements ITournamentStorage {
     if (cache) registerShardBodyCache(pool, cache);
     this.shardCache = cache;
     this.shardCacheWritePath = !!cache && shardCacheWritePathEnabled();
-    for (const value of (process.env.CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS ?? '').split(',')) {
-      const tournamentId = value.trim();
-      if (!tournamentId) continue;
-      if (tournamentId === '*') {
-        if (process.env.NODE_ENV === 'production')
-          this.logger.error('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments');
-        else this.physicalReadersForAll = true;
-        continue;
-      }
+    const scope = physicalFootprintScope();
+    if (scope.everyRefused)
+      this.logger.error('CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=* is refused in production: name the tournaments');
+    for (const tournamentId of scope.tournamentIds)
       this.physicalReaders.set(tournamentId, this.physicalReader(tournamentId, cache));
-    }
-    if (this.physicalReadersForAll) this.physicalReaderCache = cache;
+    if (!scope.every) return;
+    this.physicalReadersForAll = true;
+    this.physicalReaderCache = cache;
+    // Said once where it is the exception: a production build that reads every tournament partly.
+    if (process.env.NODE_ENV === 'production')
+      this.logger.log(
+        'CFS_PHYSICAL_FOOTPRINT_TOURNAMENT_IDS=*: every tournament is read partly (APP_MODE=development)',
+      );
   }
 
   private physicalReader(tournamentId: string, cache: ReturnType<typeof configuredShardBodyCache>) {
