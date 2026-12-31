@@ -331,12 +331,52 @@ function partialShardMutations(writePath: 'off' | 'on') {
     expect(partial).toEqual(whole);
   });
 
-  // Before these were counted, a tenth of the writes at SHARD_SHADOW_SAMPLE_RATE=0.1 and every operator-desk write on
-  // a tournament that is saved partly were in no count: the counts read as if the tournament had fewer writes.
-  it.each([
-    ['the shadow sampler picks', 'sampledWhole'],
-    ['carries an operator precondition', 'assertedWhole'],
-  ] as const)('a mutation that %s loads the whole record and is counted as %s', async (_what, counted) => {
+  /** One score with the shadow sampler at 100%, after the same score whole (flag off) from the same start. */
+  async function sampledScore(layout: 'sharded' | 'dual-write') {
+    configure(false);
+    await prepare(layout);
+    await execute(command([score()]));
+    const whole = await settled();
+
+    configure(true);
+    await prepare(layout);
+    resetShardShadowStats();
+    vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '1');
+    const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
+    try {
+      expect(await execute(command([score()]))).toMatchObject({ success: true });
+    } finally {
+      vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
+    }
+    return { whole, fetch };
+  }
+  const noCount = () => Object.fromEntries(Object.keys(partialShardMutationStats()).map((name) => [name, 0]));
+
+  // The sampler used to force the whole record on every mutation it picked: at SHARD_SHADOW_SAMPLE_RATE=0.1 a tenth of
+  // the writes on a tournament that is saved partly were whole-record writes.
+  it('a mutation the shadow sampler picks is still read and saved partly, and is counted, not checked', async () => {
+    const { whole, fetch } = await sampledScore('sharded');
+    expect(partialShardMutationStats()).toEqual({ ...noCount(), partial: 1, saved: 1 });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await settled()).toEqual(whole);
+    const checked = { sampled: 0, match: 0, mismatch: 0, refused: 0, error: 0 };
+    expect(shardShadowStats()).toMatchObject({ pending: 0, partial: 1, wholeRecord: 0, ...checked });
+  });
+
+  it('a sampled mutation the partial path does not serve runs on the whole record and is checked', async () => {
+    // a dual-write tournament has a reader, and its read falls back: `data` is the record
+    const { whole, fetch } = await sampledScore('dual-write');
+    expect(partialShardMutationStats()).toEqual({ ...noCount(), fallback: 1 });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(await settled()).toEqual(whole);
+    const failed = { mismatch: 0, refused: 0, error: 0 };
+    await vi.waitFor(() =>
+      expect(shardShadowStats()).toMatchObject({ pending: 0, partial: 0, sampled: 1, match: 1, ...failed }),
+    );
+  });
+
+  // Before it was counted, every operator-desk write on a tournament that is saved partly was in no count.
+  it('a mutation that carries an operator precondition loads the whole record and is counted', async () => {
     configure(false);
     await prepare();
     await execute(command([score()]));
@@ -344,34 +384,15 @@ function partialShardMutations(writePath: 'off' | 'on') {
 
     configure(true);
     await prepare();
-    resetShardShadowStats();
     const payload: any = command([score()]);
-    if (counted === 'assertedWhole') payload[operatorScorePrecondition] = async () => undefined;
-    else vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '1');
+    payload[operatorScorePrecondition] = async () => undefined;
     const fetch = vi.spyOn(facade, 'fetchTournamentRecords');
-    try {
-      expect(await execute(payload)).toMatchObject({ success: true });
-    } finally {
-      vi.stubEnv('SHARD_SHADOW_SAMPLE_RATE', '0');
-    }
+    expect(await execute(payload)).toMatchObject({ success: true });
 
     // off the partial path, and in exactly one count
-    const noCount = Object.fromEntries(Object.keys(partialShardMutationStats()).map((name) => [name, 0]));
-    expect(partialShardMutationStats()).toEqual({ ...noCount, [counted]: 1 });
+    expect(partialShardMutationStats()).toEqual({ ...noCount(), assertedWhole: 1 });
     expect(fetch).toHaveBeenCalledOnce();
     expect(await settled()).toEqual(whole);
-    // the sampler then ran the same methods on a partial record and found the same draw
-    if (counted === 'sampledWhole')
-      await vi.waitFor(() =>
-        expect(shardShadowStats()).toMatchObject({
-          pending: 0,
-          sampled: 1,
-          match: 1,
-          mismatch: 0,
-          refused: 0,
-          error: 0,
-        }),
-      );
   });
 
   it.each(['document', 'dual-write'] as const)(

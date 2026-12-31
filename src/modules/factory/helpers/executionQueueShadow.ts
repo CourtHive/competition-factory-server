@@ -24,7 +24,10 @@ import '../engines/getMutationEngine';
  *   SHARD_SHADOW_SAMPLE_RATE  fraction of eligible mutations to check, 0 (default, off) to 1.
  *
  * Eligible: one tournament, and a footprint (factory `tools.getMutationFootprint`) that does not need the whole
- * record. INSIDE the lock, before the queue runs, a sampled mutation's partial record is built from the record as
+ * record. A sampled mutation that was read partly (PARTIAL SHARD MUTATIONS, executionQueuePartial.ts) is counted and
+ * not checked: it already ran on a partial record, and there is no whole record to compare against. The sampler never
+ * takes a mutation off the partial path.
+ * INSIDE the lock, before the queue runs, a sampled mutation's partial record is built from the record as
  * fetched. With CFS_PHYSICAL_FOOTPRINT_READS=true a durable command can take that partial from its physical shards
  * if their parent revision matches the exact full preimage. Otherwise the existing in-memory projection is used.
  * After the save, the draws the footprint names are taken from the saved record by reference: the mutation is finished with them, and nothing mutates them afterwards (see
@@ -71,6 +74,7 @@ const stats = {
   physicalReadError: 0,
   sampled: 0,
   wholeRecord: 0,
+  partial: 0,
   shed: 0,
   match: 0,
   mismatch: 0,
@@ -86,8 +90,9 @@ export function shardShadowStats() {
 
 /**
  * The operator's view of the counts (GET /admin/shard-drift): per process, so `pid` says which one, with the rate that
- * decides whether they can move at all. `sampled` mutations ran on the whole record; `match`, `mismatch`, `refused` and
- * `error` are the checks that finished.
+ * decides whether they can move at all. `sampled` mutations ran on the whole record and were checked; `match`,
+ * `mismatch`, `refused` and `error` are the checks that finished. `wholeRecord` and `partial` were picked and not
+ * checked: the mutation needs the whole record, or was read partly.
  */
 export function shardShadowSnapshot() {
   return {
@@ -184,13 +189,20 @@ export async function planShardShadow({
   tournamentRecords,
   transaction,
   rollbackOnError,
+  readPartly,
 }: {
   methods: any[];
   tournamentIds: string[];
   tournamentRecords: Record<string, any>;
   transaction?: ShadowTransaction;
   rollbackOnError?: boolean;
+  /** The mutation was fetched by the partial path: `tournamentRecords` holds part of the record. */
+  readPartly?: boolean;
 }): Promise<ShadowPlan | undefined> {
+  if (readPartly) {
+    stats.partial += 1;
+    return undefined;
+  }
   const [tournamentId] = tournamentIds;
   const tournamentRecord = tournamentRecords?.[tournamentId];
   if (!tournamentRecord) return undefined;

@@ -1,5 +1,5 @@
 import {
-  countWholeRecordByRequest,
+  countAssertedWholeRecord,
   fetchPartialForMutation,
   partialShardMutationStats,
   partialShardMutationsEnabled,
@@ -136,7 +136,7 @@ describe('partial shard mutations: planning', () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
-  it('counts a mutation the caller took off the partial path, and only where the partial path serves it', () => {
+  it('counts an operator command the caller took off the partial path, and only where the partial path serves it', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'partial-evidence-')), 'log');
     vi.stubEnv('CFS_TEST_PARTIAL_MUTATION_LOG', file);
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'true');
@@ -144,23 +144,19 @@ describe('partial shard mutations: planning', () => {
     const storage = { readerForTournament: () => vi.fn() };
     resetPartialShardMutationStats();
 
-    countWholeRecordByRequest({ reason: 'sampled', methods, tournamentIds: ['t'], storage });
-    countWholeRecordByRequest({ reason: 'precondition', methods, tournamentIds: ['t'], storage });
-    countWholeRecordByRequest({ reason: 'precondition', methods, tournamentIds: ['t'], storage });
-    const counted = { sampledWhole: 1, assertedWhole: 2 };
-    expect(partialShardMutationStats()).toEqual({ ...NO_COUNT, ...counted });
+    countAssertedWholeRecord({ methods, tournamentIds: ['t'], storage });
+    countAssertedWholeRecord({ methods, tournamentIds: ['t'], storage });
+    expect(partialShardMutationStats()).toEqual({ ...NO_COUNT, assertedWhole: 2 });
 
     // what the partial path would not have served is none of its counts: no reader, two tournaments, no method, off
     const noReader = { readerForTournament: () => undefined };
-    countWholeRecordByRequest({ reason: 'sampled', methods, tournamentIds: ['t'], storage: noReader });
-    countWholeRecordByRequest({ reason: 'sampled', methods, tournamentIds: ['t', 'u'], storage });
-    countWholeRecordByRequest({ reason: 'sampled', methods: [], tournamentIds: ['t'], storage });
+    countAssertedWholeRecord({ methods, tournamentIds: ['t'], storage: noReader });
+    countAssertedWholeRecord({ methods, tournamentIds: ['t', 'u'], storage });
+    countAssertedWholeRecord({ methods: [], tournamentIds: ['t'], storage });
     vi.stubEnv('CFS_PARTIAL_SHARD_MUTATIONS', 'false');
-    countWholeRecordByRequest({ reason: 'sampled', methods, tournamentIds: ['t'], storage });
-    expect(partialShardMutationStats()).toEqual({ ...NO_COUNT, ...counted });
-    expect(readFileSync(file, 'utf8')).toBe(
-      'sampled t setMatchUpStatus\nprecondition t setMatchUpStatus\nprecondition t setMatchUpStatus\n',
-    );
+    countAssertedWholeRecord({ methods, tournamentIds: ['t'], storage });
+    expect(partialShardMutationStats()).toEqual({ ...NO_COUNT, assertedWhole: 2 });
+    expect(readFileSync(file, 'utf8')).toBe('precondition t setMatchUpStatus\nprecondition t setMatchUpStatus\n');
     resetPartialShardMutationStats();
   });
 

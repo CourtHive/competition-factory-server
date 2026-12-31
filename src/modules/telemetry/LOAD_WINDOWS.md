@@ -50,5 +50,5 @@ would be sized from, since the router places tournaments in pools by the same li
 `src/modules/factory/helpers/executionQueuePartial.ts`) that moved while the window was open: `pid`, `scope`
 (`process`), `enabled`, `narrowing` (the `CFS_NARROWED_SHARD_WRITES` mode) and `counts` (`partial`, `saved`,
 `refused`, `failed`, `narrowed`, `narrowingMisses`, `missedRows`, `wholeRecord`, `unsupported`, `fallback`,
-`quarantined`, `sampledWhole`, `assertedWhole`). The process totals since start are on `GET /admin/shard-drift`;
+`quarantined`, `assertedWhole`). The process totals since start are on `GET /admin/shard-drift`;
 `docs/sharding-operations.md` says what each count means and what to expect.
