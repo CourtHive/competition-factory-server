@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.9.1](https://github.com/CourtHive/competition-factory-server/compare/v5.9.0...v5.9.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update @courthive/i18n to 0.13.7 ([#1542](https://github.com/CourtHive/competition-factory-server/issues/1542)) ([d9053f2](https://github.com/CourtHive/competition-factory-server/commit/d9053f21f3b19bd09c7becec686709bb65539211))
+
 ## [5.9.0](https://github.com/CourtHive/competition-factory-server/compare/v5.8.0...v5.9.0) (2026-12-31)
 
 
